@@ -2,13 +2,30 @@ import { OpenAPIHono, createRoute, z } from '@hono/zod-openapi';
 import { swaggerUI } from '@hono/swagger-ui';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
+import { HTTPException } from 'hono/http-exception';
+import { registerAuth, requireSession, type ApiEnv } from './auth.js';
 import { config } from './config.js';
 import { prisma } from './lib/prisma.js';
+import { registerOrganizations } from './organizations/core.js';
+import { registerJoining } from './organizations/join.js';
 
 export function buildApp() {
-  const app = new OpenAPIHono();
+  const app = new OpenAPIHono<ApiEnv>({
+    defaultHook: (result, c) => {
+      if (!result.success) return c.json({ error: result.error.issues[0]?.message ?? 'Некорректные данные' }, 400);
+    },
+  });
+  app.onError((error, c) => {
+    if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
+    console.error('Unhandled API error', error);
+    return c.json({ error: 'Внутренняя ошибка сервера' }, 500);
+  });
   if (config.NODE_ENV !== 'test') app.use('*', logger());
   app.use('*', cors({ origin: config.CORS_ORIGIN }));
+  registerAuth(app);
+  app.use('/organizations/*', requireSession);
+  registerOrganizations(app);
+  registerJoining(app);
 
   app.openapi(createRoute({
     method: 'get',

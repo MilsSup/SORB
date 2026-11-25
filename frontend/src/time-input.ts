@@ -1,5 +1,6 @@
 // A complete 24-hour time: 00:00–23:59. Partial mask values are not valid times.
-export const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/; // регулярка для проверки формата времени: ЧЧ:ММ, где ЧЧ от 00 до 23, а ММ от 00 до 59
+
 
 export function timeToMinutes(value: string): number | null {
   if (value.length !== 5 || !TIME_PATTERN.test(value)) return null;

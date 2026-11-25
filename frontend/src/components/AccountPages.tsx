@@ -97,7 +97,7 @@ function OrganizationForm({ mode, close }: { mode: Exclude<OrganizationDialog, n
       <form onSubmit={submit} className="ac-dialog-form">
         {mode === 'create' && <>
           <Field label="Название организации"><input name="organization" placeholder="Например, Медиацентр «Среда»" required /></Field>
-          <Field label="ИНН" hint="Необязательно. Если указан, должен быть уникальным."><input name="inn" placeholder="10 или 12 цифр" inputMode="numeric" pattern="(?:[0-9]{10}|[0-9]{12})" /></Field>
+          <Field label="ИНН" hint="Необязательно. Если указан, должен быть уникальным."><input name="inn" placeholder="10 или 12 цифр" inputMode="numeric" pattern="(?:[0-9]{10}|[0-9]{12})" /></Field> // регулярка для ИНН: 10 или 12 цифр
           <Field label="Часовой пояс"><select defaultValue="Asia/Barnaul"><option value="Asia/Barnaul">Барнаул · UTC+7</option><option value="Europe/Moscow">Москва · UTC+3</option><option value="Asia/Novosibirsk">Новосибирск · UTC+7</option></select></Field>
           <label className="ac-checkbox ac-discovery-check"><input type="checkbox" defaultChecked /><span>Разрешить поиск организации<small>Пользователи смогут найти вас по названию или ИНН</small></span></label>
         </>}
