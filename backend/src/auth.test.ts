@@ -4,7 +4,7 @@ import { buildApp } from './app.js';
 import { hashToken } from './lib/token.js';
 
 const db = vi.hoisted(() => ({
-  user: { findFirst: vi.fn() },
+  user: { findFirst: vi.fn(), findUnique: vi.fn() },
   session: { findFirst: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
   membership: { findMany: vi.fn() },
   $transaction: vi.fn(),
@@ -72,4 +72,16 @@ it('revokes only the session used for logout', async () => {
   });
   expect(response.status).toBe(204);
   expect(db.session.deleteMany).toHaveBeenCalledWith({ where: { tokenHash: hashToken(token) } });
+});
+
+it('returns the profile of the authenticated user', async () => {
+  const profile = { id: userId, name: 'Тестовый пользователь', email: 'member@example.com' };
+  db.session.findFirst.mockResolvedValue({ userId });
+  db.user.findUnique.mockResolvedValue(profile);
+  const response = await app.request('/auth/me', { headers: { Authorization: 'Bearer ' + 'A'.repeat(43) } });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual(profile);
+  expect(db.user.findUnique).toHaveBeenCalledWith({
+    where: { id: userId }, select: { id: true, name: true, email: true },
+  });
 });

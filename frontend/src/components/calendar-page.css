@@ -34,6 +34,7 @@
 .calendar-page .calendar-subtools { flex-shrink: 0; }
 .calendar-page .availability-button { min-height: 2.75rem; gap: .5rem; padding: .625rem .875rem; border: 1px solid var(--line); border-radius: .625rem; background: var(--surface); color: var(--text); font-size: .875rem; }
 .calendar-page .availability-button:hover,.calendar-page .availability-button.selected { background: var(--brand-soft); border-color: transparent; color: var(--brand); }
+.calendar-page .availability-label-narrow { display: none; }
 .calendar-page .calendar-filter-row { margin: 0 1.25rem 1rem; padding: 1rem; border: 0; border-radius: .75rem; background: var(--surface-soft); gap: 1rem; }
 .calendar-page .availability-checkbox { gap: .625rem; font-size: .875rem; line-height: 1.5; }
 .calendar-page .availability-checkbox input { width: 1.125rem; height: 1.125rem; }
@@ -142,6 +143,8 @@
   .calendar-page .resource-search { flex-basis: 0; max-width: none; padding-inline: .625rem; gap: .375rem; }
   .calendar-page .resource-search input { font-size: 1rem; }
   .calendar-page .availability-button { justify-content: center; padding-inline: .625rem; }
+  .calendar-page .availability-label-wide { display: none; }
+  .calendar-page .availability-label-narrow { display: inline; }
   .calendar-page .calendar-filter-row { margin: 0 1rem 1rem; padding: .875rem; }
   .calendar-page .availability-times { width: 100%; }
   .calendar-page .availability-times .time-field { max-width: none; }

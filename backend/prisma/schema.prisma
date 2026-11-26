@@ -7,22 +7,174 @@ datasource db {
   provider = "postgresql"
 }
 
+// Сохраняется для совместимости с пользовательскими записями первой миграции.
+enum Role {
+  EMPLOYEE
+  RESPONSIBLE
+  ADMIN
+}
+
+enum MembershipRole {
+  OWNER
+  ADMIN
+  EMPLOYEE
+}
+
+enum JoinRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ResourceCategory {
+  room
+  equipment
+  specialist
+  zone
+}
+
+// Исходная таблица первой миграции. Права внутри организаций хранятся в Membership.
+model LegacyUser {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         Role     @default(EMPLOYEE)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("User")
+}
+
+// В User и Organization Prisma 7.10 требует объявить публичный id раньше
+// legacyId. Иначе физическое имя столбца id конфликтует с именем поля модели.
+model User {
+  id                  String           @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  legacyId            Int              @id(map: "pk_user") @default(autoincrement()) @map("id")
+  email               String           @unique(map: "uq_user_email") @db.VarChar(255)
+  name                String           @map("display_name")
+  passwordHash        String           @map("password_hash") @db.VarChar(255)
+  first_name          String?          @db.VarChar(255)
+  last_name           String?          @db.VarChar(255)
+  role_id             Int?
+  company_id          Int?
+  emailVerifiedAt     DateTime?        @db.Timestamptz(3)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @default(now()) @updatedAt @db.Timestamptz(3)
+  company             Organization?    @relation(fields: [company_id], references: [legacyId], onDelete: SetNull, onUpdate: NoAction, map: "fk_user_company")
+  role                role?            @relation(fields: [role_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_user_role")
+  booking             booking[]        @relation("BookingAuthor")
+  assignedBookings    booking[]        @relation("BookingAssignee")
+  cancelledBookings   booking[]        @relation("BookingCanceller")
+  resource_owner      resource_owner[]
+  legacyOwnerships    company_owner[]
+  memberships         Membership[]
+  joinRequests        JoinRequest[]    @relation("Applicant")
+  decidedJoinRequests JoinRequest[]    @relation("Reviewer")
+  createdInvitations  Invitation[]
+  sessions            Session[]
+
+  @@map("users")
+}
+
+model Organization {
+  id           String          @unique @default(dbgenerated("gen_random_uuid()")) @map("public_id") @db.Uuid
+  legacyId     Int             @id(map: "pk_company") @default(autoincrement()) @map("id")
+  name         String          @unique(map: "uq_company_name") @db.VarChar(255)
+  inn          String?         @unique(map: "uq_company_inn") @map("inn_number") @db.VarChar(12)
+  city         String?         @db.VarChar(100)
+  timezone     String          @db.VarChar(50)
+  description  String?
+  discoverable Boolean         @default(false) @map("search")
+  createdAt    DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime        @default(now()) @updatedAt @db.Timestamptz(3)
+  owners       company_owner[]
+  users        User[]
+  bookings     booking[]
+  resources    resource[]
+  memberships  Membership[]
+  joinRequests JoinRequest[]
+  invitations  Invitation[]
+
+  @@map("company")
+}
+
+model Session {
+  tokenHash String   @id
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Membership {
+  organizationId String         @db.Uuid
+  userId         String         @db.Uuid
+  role           MembershipRole @default(EMPLOYEE)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User           @relation(fields: [userId], references: [id])
+
+  // В миграции частичный уникальный индекс допускает одного OWNER на организацию.
+  @@id([organizationId, userId])
+  @@index([userId])
+}
+
+model JoinRequest {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @db.Uuid
+  userId         String            @db.Uuid
+  status         JoinRequestStatus @default(PENDING)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  decidedAt      DateTime?         @db.Timestamptz(3)
+  decidedById    String?           @db.Uuid
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User              @relation("Applicant", fields: [userId], references: [id])
+  decidedBy      User?             @relation("Reviewer", fields: [decidedById], references: [id], onDelete: Restrict)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, status, createdAt])
+}
+
+model Invitation {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  email          String
+  tokenHash      String       @unique
+  createdById    String       @db.Uuid
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  expiresAt      DateTime     @db.Timestamptz(3)
+  acceptedAt     DateTime?    @db.Timestamptz(3)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User         @relation(fields: [createdById], references: [id])
+
+  @@index([organizationId, email])
+}
+
 /// Базовая миграция проверяет, что время окончания позже времени начала.
 model booking {
   id                    Int                @id(map: "pk_booking") @default(autoincrement())
   name                  String             @db.VarChar(255)
   time_start            DateTime           @db.Timestamptz(6)
   time_end              DateTime           @db.Timestamptz(6)
-  group_id              Int
+  group_id              Int?
   description           String?
   user_id               Int
   created_at            DateTime           @default(now()) @db.Timestamptz(6)
   organizationId        String?            @db.Uuid
   assignedUserId        String?            @db.Uuid
   membershipCancelledAt DateTime?          @db.Timestamptz(3)
+  requestId             String?            @unique @db.Uuid
+  cancelledAt           DateTime?          @db.Timestamptz(3)
+  cancelledById         String?            @db.Uuid
+  cancellationReason    String?
   organization          Organization?      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
   assignedUser          User?              @relation("BookingAssignee", fields: [assignedUserId], references: [id], onDelete: Restrict)
-  groups                groups             @relation(fields: [group_id], references: [id], onUpdate: NoAction, map: "fk_booking_group")
+  cancelledBy           User?              @relation("BookingCanceller", fields: [cancelledById], references: [id], onDelete: Restrict)
+  groups                groups?            @relation(fields: [group_id], references: [id], onUpdate: NoAction, map: "fk_booking_group")
   users                 User               @relation("BookingAuthor", fields: [user_id], references: [legacyId], onUpdate: NoAction, map: "fk_booking_user")
   booking_approve       booking_approve[]
   booking_resource      booking_resource[]
@@ -43,6 +195,8 @@ model booking_resource {
   booking_id  Int
   booking     booking  @relation(fields: [booking_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_booking_booking_id")
   resource    resource @relation(fields: [resource_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_booking_resource_id")
+
+  @@index([resource_id, booking_id])
 }
 
 model company_owner {
@@ -69,10 +223,16 @@ model resource {
   description      String?
   characteristic   String?
   resource_type_id Int?
+  organizationId   String?            @db.Uuid
+  organization     Organization?      @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  category         ResourceCategory   @default(equipment)
+  requiresApproval Boolean            @default(false)
   booking_resource booking_resource[]
   resource_type    resource_type?     @relation(fields: [resource_type_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fk_resource_type")
   resource_group   resource_group[]
   resource_owner   resource_owner[]
+
+  @@index([organizationId])
 }
 
 model resource_group {

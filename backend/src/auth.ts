@@ -35,6 +35,22 @@ export const requireSession = createMiddleware<ApiEnv>(async (c, next) => {
 export function registerAuth(app: ApiApp) {
   app.openAPIRegistry.registerComponent('securitySchemes', 'bearerAuth', { type: 'http', scheme: 'bearer' });
   app.openapi(createRoute({
+    method: 'get', path: '/auth/me', tags: ['Account'], summary: 'Получить текущего пользователя',
+    middleware: [requireSession] as const, security: [{ bearerAuth: [] }],
+    responses: {
+      200: { description: 'Пользователь текущей сессии', content: { 'application/json': { schema: z.object({
+        id: z.uuid(), name: z.string(), email: z.string(),
+      }) } } },
+      401: { description: 'Требуется вход', content: error },
+    },
+  }), async c => {
+    const user = await prisma.user.findUnique({
+      where: { id: c.get('userId') }, select: { id: true, name: true, email: true },
+    });
+    if (!user) throw new HTTPException(401, { message: 'Требуется действующая сессия' });
+    return c.json(user, 200);
+  });
+  app.openapi(createRoute({
     method: 'post', path: '/auth/login', tags: ['Account'], summary: 'Войти в существующую учётную запись',
     request: { body: { required: true, content: { 'application/json': { schema: z.strictObject({
       email: z.string().trim().max(254).pipe(z.email()), password: z.string().min(1).max(1024),
