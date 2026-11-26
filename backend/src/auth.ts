@@ -48,7 +48,9 @@ export function registerAuth(app: ApiApp) {
     },
   }), async c => {
     const { email, password } = c.req.valid('json');
-    const user = await prisma.user.findUnique({ where: { email }, select: { id: true, passwordHash: true } });
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true, passwordHash: true },
+    });
     const valid = await compare(password, user?.passwordHash ?? missingAccountHash);
     if (!valid || !user) throw new HTTPException(401, { message: 'Неверный адрес или пароль' });
     const token = issueToken();

@@ -171,7 +171,7 @@ export function registerOrganizations(app: ApiApp) {
     const result = await membershipTransaction(async tx => {
       const userId = c.get('userId');
       await requireOwner(tx, organizationId, userId);
-      if (userId === memberId) throw new HTTPException(409, { message: 'Владелец должен сохранить свою роль' });
+      if (userId.toLowerCase() === memberId.toLowerCase()) throw new HTTPException(409, { message: 'Владелец должен сохранить свою роль' });
       const updated = await tx.membership.updateMany({
         where: { organizationId, userId: memberId, role: { not: 'OWNER' } }, data: { role },
       });
@@ -241,11 +241,8 @@ export function registerOrganizations(app: ApiApp) {
         else unfinished.push(booking.id);
       }
       if (confirmed.length || transferToUserId) {
-        if (transferToUserId === memberId) {
-          throw new HTTPException(409, { message: 'Исключаемый участник не может принять бронирования' });
-        }
         const recipients = await tx.membership.findMany({
-          where: { organizationId, role: { in: ['OWNER', 'ADMIN'] }, userId: transferToUserId ?? { not: memberId } },
+          where: { organizationId, role: { in: ['OWNER', 'ADMIN'] }, userId: { not: memberId, equals: transferToUserId } },
           select: { userId: true }, take: 2,
         });
         if (!recipients.length) throw new HTTPException(409, { message: 'Укажите действующего владельца или администратора организации для передачи бронирований' });

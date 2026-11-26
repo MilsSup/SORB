@@ -8,6 +8,7 @@ function migration(directory: string) {
 const initial = migration('20261005070911_init');
 const githubSchema = migration('20261026000000_github_schema');
 const membership = migration('20261125000000_organization_membership');
+const emailIdentity = migration('20261126000000_email_identity');
 const bootstrapId = '00000000-0000-4000-8000-000000000008';
 
 let db: PGlite;
@@ -38,8 +39,9 @@ beforeEach(async () => {
 }, 30_000);
 afterEach(async () => { await db.close(); });
 
-it('keeps legacy users, scoped roles, bookings and resource links across the three migrations', async () => {
+it('keeps legacy users, scoped roles, bookings and resource links across all migrations', async () => {
   await db.exec(membership);
+  await db.exec(emailIdentity);
   const team = await db.query(`
     SELECT u.id, u.display_name, m.role FROM "Membership" m
     JOIN users u ON u.public_id = m."userId" JOIN company c ON c.public_id = m."organizationId"
@@ -72,6 +74,25 @@ it('keeps legacy users, scoped roles, bookings and resource links across the thr
   }]);
   await expect(db.exec(`UPDATE "Membership" SET role = 'OWNER' WHERE role = 'ADMIN'`))
     .rejects.toMatchObject({ code: '23505', constraint: 'Membership_one_owner_per_organization' });
+  await expect(db.exec(`UPDATE users SET email = 'StAfF@example.com' WHERE email = 'admin@example.com'`))
+    .rejects.toMatchObject({ code: '23505', constraint: 'users_email_insensitive_key' });
+});
+
+it('preserves an already migrated database when ambiguous email identities block the new migration', async () => {
+  await db.exec(`UPDATE users SET email = 'StAfF@example.com' WHERE email = 'admin@example.com'`);
+  await db.exec(membership);
+  await expect(db.exec(emailIdentity)).rejects.toThrow(/email identities/);
+  await db.exec('ROLLBACK');
+  const state = await db.query(`
+    SELECT (SELECT count(*)::int FROM "Membership") AS members,
+      (SELECT count(*)::int FROM users) AS users,
+      (SELECT user_id FROM booking) AS author,
+      to_regclass('users_email_insensitive_key') IS NULL AS no_index`);
+  expect(state.rows).toEqual([{ members: 3, users: 4, author: 2, no_index: true }]);
+  await db.exec(`UPDATE users SET email = 'admin@example.com' WHERE email = 'StAfF@example.com'`);
+  await db.exec(emailIdentity);
+  const repaired = await db.query(`SELECT to_regclass('users_email_insensitive_key') IS NOT NULL AS indexed`);
+  expect(repaired.rows).toEqual([{ indexed: true }]);
 });
 
 it.each([

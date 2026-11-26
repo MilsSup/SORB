@@ -44,6 +44,7 @@ export function App() {
   const [cancellation, setCancellation] = useState<CancellationPreview | null>(null);
   const isAdmin = role === 'admin';
   const canApprove = role !== 'employee';
+  const isCalendar = location.pathname === '/calendar' || location.pathname === '/';
   const title = pageTitles[location.pathname] ?? 'Страница не найдена';
 
   useEffect(() => {
@@ -76,7 +77,7 @@ export function App() {
     return <AccountPage page={location.pathname.slice(1) as 'login' | 'register'} role={role} />;
   }
 
-  return <div className="app-shell">
+  return <div className={`app-shell${isCalendar ? ' is-calendar' : ''}`}>
     <a className="skip-link" href="#main-content">Перейти к содержимому</a>
     {sidebarOpen && <button className="sidebar-scrim" aria-label="Закрыть навигацию" onClick={closeSidebar} />}
     <aside id="main-sidebar" className={`app-sidebar${sidebarOpen ? ' open' : ''}`} onKeyDown={event => { if (event.key === 'Escape') closeSidebar(); }}>
@@ -108,7 +109,7 @@ export function App() {
         </div>
       </header>
       <main id="main-content" className="main-content">
-        <div className="page-heading"><h1>{title}</h1>{['/calendar', '/resources', '/bookings'].includes(location.pathname) && <button className="button button-primary new-booking-button" onClick={() => setDialog({ type: 'booking' })}><Icon name="plus" size={18} />Новое бронирование</button>}</div>
+        <div className="page-heading">{isCalendar ? <div className="calendar-heading-copy"><h1>{title}</h1><p>Помещения, техника и команда — в одном расписании.</p></div> : <h1>{title}</h1>}{['/calendar', '/resources', '/bookings'].includes(location.pathname) && <button className="button button-primary new-booking-button" onClick={() => setDialog({ type: 'booking' })}><Icon name="plus" size={18} />Новое бронирование</button>}</div>
         <Routes>
           <Route path="/" element={<Navigate to="/calendar" replace />} />
           <Route path="/calendar" element={<CalendarPage role={role} onEvent={event => setDialog({ type: 'event', event })} onInfo={setToast} />} />

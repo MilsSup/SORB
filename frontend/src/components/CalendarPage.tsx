@@ -114,23 +114,22 @@ export function CalendarPage({ role, onEvent, onInfo }: Props) {
     scrollRef.current?.scrollBy({ left: direction * width / 10, behavior: 'smooth' });
   }
 
-  return <>
+  return <div className="calendar-page">
     <div className="calendar-navigation">
-      <div className="category-tabs" aria-label="Категории ресурсов">{categories.map(item => <button type="button" key={item.id} aria-pressed={category === item.id} className={category === item.id ? 'category-tab active' : 'category-tab'} onClick={() => setCategory(item.id)}><Icon name={item.icon} size={16} /><span>{item.label}</span><small>{item.count}</small></button>)}</div>
-      <span className="calendar-counts">7 ресурсов · 6 бронирований</span>
+      <div className="category-tabs" aria-label="Категории ресурсов">{categories.map(item => <button type="button" key={item.id} aria-pressed={category === item.id} className={category === item.id ? 'category-tab active' : 'category-tab'} onClick={() => setCategory(item.id)}><Icon name={item.icon} size={18} /><span>{item.label}</span><small>{item.count}</small></button>)}</div>
     </div>
     <div className="calendar-layout">
       <section className="calendar-panel" aria-label="Календарь ресурсов на 19 октября 2026 года">
         <div className="calendar-toolbar">
-          <div className="calendar-date"><h2>19 октября <span>2026</span></h2><span className="weekday">Понедельник</span></div>
+          <div className="calendar-date"><span className="calendar-date-icon" aria-hidden="true"><Icon name="calendar" size={22} /></span><div><h2>19 октября <span>2026</span></h2><span className="weekday">Понедельник · Барнаул, UTC+7</span></div></div>
           <div className="calendar-date-actions">
             <div className="timeline-zoom"><button className="icon-button small" aria-label="Уменьшить масштаб" disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}>−</button><span>{zoom === 0 ? '100%' : zoom === 1 ? '140%' : '180%'}</span><button className="icon-button small" aria-label="Увеличить масштаб" disabled={zoom === zoomLevels.length - 1} onClick={() => setZoom(zoom + 1)}>+</button></div>
-            <div className="day-arrows"><button className="icon-button small" aria-label="Прокрутить шкалу на час назад" onClick={() => scrollHour(-1)}><Icon name="chevron-left" size={17} /></button><button className="icon-button small" aria-label="Прокрутить шкалу на час вперёд" onClick={() => scrollHour(1)}><Icon name="chevron-right" size={17} /></button></div>
+            <div className="day-arrows"><button className="icon-button small" aria-label="Прокрутить шкалу на час назад" title="Прокрутить расписание на час назад" onClick={() => scrollHour(-1)}><Icon name="chevron-left" size={18} /></button><button className="icon-button small" aria-label="Прокрутить шкалу на час вперёд" title="Прокрутить расписание на час вперёд" onClick={() => scrollHour(1)}><Icon name="chevron-right" size={18} /></button></div>
           </div>
         </div>
         <div className="calendar-subtoolbar">
-          <label className="resource-search"><Icon name="search" size={16} /><input aria-label="Поиск ресурса в календаре" value={query} onChange={event => setQuery(event.target.value)} placeholder="Найти ресурс" /></label>
-          <div className="calendar-subtools"><span className="timezone">Барнаул · UTC+7</span><button className={`availability-button${filtersOpen ? ' selected' : ''}`} aria-label="Фильтры доступности" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}><Icon name="filter" size={16} />Доступность{onlyAvailable && <span className="connection-dot" />}</button></div>
+          <label className="resource-search"><Icon name="search" size={18} /><input aria-label="Поиск ресурса в календаре" value={query} onChange={event => setQuery(event.target.value)} placeholder="Найти ресурс" /></label>
+          <div className="calendar-subtools"><button className={`availability-button${filtersOpen ? ' selected' : ''}`} aria-label="Фильтры доступности" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}><Icon name="filter" size={18} />Свободное время{onlyAvailable && <span className="connection-dot" />}</button></div>
         </div>
         {filtersOpen && <div className="calendar-filter-row availability-filter"><label className="availability-checkbox"><input type="checkbox" checked={onlyAvailable} onChange={event => setOnlyAvailable(event.target.checked)} />Свободны весь интервал</label><div className="availability-times"><TimeInput label="Начало интервала доступности" min="09:00" max="19:00" value={availableFrom} onChange={setAvailableFrom} required /><TimeInput label="Конец интервала доступности" min="09:00" max="19:00" after={availableFrom} value={availableTo} onChange={setAvailableTo} required /></div>{!validInterval && <p className="availability-error" role="alert">Окончание должно быть позже начала в пределах 09:00–19:00.</p>}{onlyAvailable && validInterval && <p className="availability-result" role="status">{availableFrom}–{availableTo}: свободно {filtered.length} из {demoResources.length} ресурсов.</p>}</div>}
         <div className={`timeline-scroll${panning ? ' is-panning' : ''}`} ref={scrollRef} onPointerDown={beginPan} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={cancelPointer} onLostPointerCapture={() => { if (dragRef.current) cancelPointer(); }} onKeyDownCapture={() => { suppressClick.current = false; }} onClickCapture={event => { if (suppressClick.current) { event.stopPropagation(); suppressClick.current = false; } }}>
@@ -149,12 +148,27 @@ export function CalendarPage({ role, onEvent, onInfo }: Props) {
             </div>
           </div>
         </div>
-        <div className="calendar-footer"><div className="calendar-legend"><span><i className="legend-green" />Подтверждено</span><span><i className="legend-amber" />На согласовании</span><span><i className="legend-purple" />Бронь коллег</span><span><i className="legend-neutral" />Недоступно</span></div><span className="timeline-instruction">Щелчок — выбрать время · Перетаскивание — прокрутить</span></div>
+        <div className="calendar-footer"><div className="calendar-legend"><span><i className="legend-green" />Мои бронирования</span><span><i className="legend-amber" />На согласовании</span><span><i className="legend-purple" />Бронирования коллег</span><span><i className="legend-neutral" />Недоступно</span></div><span className="timeline-instruction">Нажмите на бронь, чтобы посмотреть подробности</span></div>
       </section>
       <aside className="day-sidebar" aria-label="Ваши планы на день">
-        <section className="my-day-card"><div className="section-label"><h2>Мои бронирования</h2><span>19 окт</span></div><div className="day-booking"><span className="day-booking-time">10:00–12:30</span><h3>Съёмка новой коллекции</h3><p>Студия «Свет» · камера · фотограф</p><button className="text-button" onClick={() => onEvent(demoResources[0].events[0])}>Открыть<Icon name="arrow-up-right" size={14} /></button></div><div className="day-booking"><span className="day-booking-time">13:00–15:00</span><h3>Встреча с клиентом</h3><p>Переговорная «Лес» · проектор</p><button className="text-button" onClick={() => onEvent(demoResources[1].events[1])}>Открыть<Icon name="arrow-up-right" size={14} /></button></div><Link className="all-bookings-link" to="/bookings">Все бронирования<Icon name="arrow-right" size={16} /></Link></section>
-        {role !== 'employee' && <Link className="approval-callout" to="/approvals"><Icon name="approvals" size={20} /><div><h3>На согласовании <span>{role === 'admin' ? 3 : 2}</span></h3><p>{role === 'admin' ? 'Заявки по ресурсам организации' : 'Заявки по студии и камере'}</p></div><Icon name="chevron-right" size={16} /></Link>}
+        <section className="my-day-card">
+          <div className="section-label"><h2>Мои бронирования</h2><span>19 октября</span></div>
+          <div className="day-bookings-list">
+            <button className="day-booking" onClick={() => onEvent(demoResources[0].events[0])}>
+              <span className="day-booking-time"><Icon name="clock" size={15} />10:00–12:30</span>
+              <strong>Съёмка новой коллекции</strong><span className="day-booking-resources">Студия «Свет» · камера · фотограф</span>
+              <span className="day-booking-action">Подробнее</span>
+            </button>
+            <button className="day-booking" onClick={() => onEvent(demoResources[1].events[1])}>
+              <span className="day-booking-time"><Icon name="clock" size={15} />13:00–15:00</span>
+              <strong>Встреча с клиентом</strong><span className="day-booking-resources">Переговорная «Лес» · проектор</span>
+              <span className="day-booking-action">Подробнее</span>
+            </button>
+          </div>
+          <Link className="all-bookings-link" to="/bookings">Все мои бронирования</Link>
+        </section>
+        {role !== 'employee' && <Link className="approval-callout" to="/approvals"><span className="calendar-approval-icon"><Icon name="approvals" size={22} /></span><div><h3>Ожидают решения <span>{role === 'admin' ? 3 : 2}</span></h3><p>{role === 'admin' ? 'Заявки на ресурсы организации' : 'Заявки по студии и камере'}</p><span className="calendar-approval-action">Посмотреть заявки</span></div></Link>}
       </aside>
     </div>
-  </>;
+  </div>;
 }

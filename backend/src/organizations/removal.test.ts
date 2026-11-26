@@ -14,7 +14,7 @@ vi.mock('../lib/prisma.js', () => ({ prisma: db }));
 const app = buildApp();
 const organizationId = '00000000-0000-4000-8000-000000000001';
 const ownerId = '00000000-0000-4000-8000-000000000002';
-const memberId = '00000000-0000-4000-8000-000000000003';
+const memberId = 'abcdef03-0000-4000-8000-000000000003';
 const adminId = '00000000-0000-4000-8000-000000000004';
 const now = new Date('2026-11-25T12:00:00Z');
 const confirmed = { id: 1, booking_approve: [{ is_aprove: true }] };
@@ -69,7 +69,7 @@ it('transfers confirmed bookings to the selected manager and cancels every unfin
     },
   });
   expect(db.membership.findMany).toHaveBeenCalledWith(expect.objectContaining({
-    where: { organizationId, role: { in: ['OWNER', 'ADMIN'] }, userId: adminId },
+    where: { organizationId, role: { in: ['OWNER', 'ADMIN'] }, userId: { not: memberId, equals: adminId } },
   }));
   expect(db.booking.updateMany.mock.calls.map(([args]) => args)).toEqual([
     { where: { organizationId, id: { in: [1] } }, data: { assignedUserId: adminId } },
@@ -97,6 +97,20 @@ it.each([
   db.booking.findMany.mockResolvedValue([confirmed]);
   db.membership.findMany.mockResolvedValue(matches.map(userId => ({ userId })));
   expect((await remove(recipient)).status).toBe(409);
+  expect(db.booking.updateMany).not.toHaveBeenCalled();
+  expect(db.membership.delete).not.toHaveBeenCalled();
+});
+
+it('excludes the departing administrator by UUID even when the recipient uses different casing', async () => {
+  db.membership.findUnique.mockReset().mockResolvedValueOnce({ role: 'OWNER' })
+    .mockResolvedValueOnce({ role: 'ADMIN', user: { email: 'admin@example.com' } });
+  db.booking.findMany.mockResolvedValue([confirmed]);
+  db.membership.findMany.mockResolvedValue([]);
+  const recipient = memberId.toUpperCase();
+  expect((await remove(recipient)).status).toBe(409);
+  expect(db.membership.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: { organizationId, role: { in: ['OWNER', 'ADMIN'] }, userId: { not: memberId, equals: recipient } },
+  }));
   expect(db.booking.updateMany).not.toHaveBeenCalled();
   expect(db.membership.delete).not.toHaveBeenCalled();
 });

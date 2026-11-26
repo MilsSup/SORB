@@ -30,6 +30,7 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.4.3",
     "@types/node": "^22.0.0",
     "@types/pg": "^8.0.0",
     "prisma": "7.10.0",
