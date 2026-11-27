@@ -9,6 +9,7 @@ const initial = migration('20261005070911_init');
 const githubSchema = migration('20261026000000_github_schema');
 const membership = migration('20261125000000_organization_membership');
 const emailIdentity = migration('20261126000000_email_identity');
+const bookings = migration('20261127000000_bookings_api');
 const bootstrapId = '00000000-0000-4000-8000-000000000008';
 
 let db: PGlite;
@@ -42,6 +43,22 @@ afterEach(async () => { await db.close(); });
 it('keeps legacy users, scoped roles, bookings and resource links across all migrations', async () => {
   await db.exec(membership);
   await db.exec(emailIdentity);
+  // The second resource was used by two organizations before resource ownership was explicit.
+  await db.exec(`
+    INSERT INTO company (name, timezone) VALUES ('Other', 'UTC');
+    INSERT INTO users (email, password_hash, display_name, company_id) VALUES ('other@example.com', 'hash', 'Other', 2);
+    INSERT INTO resource (name) VALUES ('Shared'), ('Unassigned');
+    INSERT INTO resource_owner (resource_id, user_id) SELECT 2, id FROM users WHERE email IN ('staff@example.com', 'other@example.com');
+  `);
+  await db.exec(bookings);
+  const catalog = await db.query(`
+    SELECT r.name, c.name AS organization, r.category, r."requiresApproval" FROM resource r
+    LEFT JOIN company c ON c.public_id = r."organizationId" ORDER BY r.id`);
+  expect(catalog.rows).toEqual([
+    { name: 'Студия', organization: 'Studio', category: 'equipment', requiresApproval: false },
+    { name: 'Shared', organization: null, category: 'equipment', requiresApproval: false },
+    { name: 'Unassigned', organization: null, category: 'equipment', requiresApproval: false },
+  ]);
   const team = await db.query(`
     SELECT u.id, u.display_name, m.role FROM "Membership" m
     JOIN users u ON u.public_id = m."userId" JOIN company c ON c.public_id = m."organizationId"

@@ -214,6 +214,7 @@ export function registerOrganizations(app: ApiApp) {
       const now = new Date();
       // After a transfer the assignee is responsible, while the legacy author stays in history.
       const active = {
+        cancelledAt: null,
         membershipCancelledAt: null,
         time_end: { gt: now },
         OR: [{ assignedUserId: memberId }, { assignedUserId: null, users: { id: memberId } }],

@@ -8,6 +8,7 @@ import { config } from './config.js';
 import { prisma } from './lib/prisma.js';
 import { registerOrganizations } from './organizations/core.js';
 import { registerJoining } from './organizations/join.js';
+import { registerBookings } from './bookings.js';
 
 export function buildApp() {
   const app = new OpenAPIHono<ApiEnv>({
@@ -26,6 +27,7 @@ export function buildApp() {
   app.use('/organizations/*', requireSession);
   registerOrganizations(app);
   registerJoining(app);
+  registerBookings(app);
 
   app.openapi(createRoute({
     method: 'get',

@@ -61,7 +61,7 @@ it('transfers confirmed bookings to the selected manager and cancels every unfin
   expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
   expect(db.booking.findMany).toHaveBeenCalledWith({
     where: {
-      organizationId, membershipCancelledAt: null, time_start: { gt: now }, time_end: { gt: now },
+      organizationId, cancelledAt: null, membershipCancelledAt: null, time_start: { gt: now }, time_end: { gt: now },
       OR: [{ assignedUserId: memberId }, { assignedUserId: null, users: { id: memberId } }],
     },
     select: {
@@ -121,7 +121,7 @@ it.each([null, organizationId])('blocks unresolved ownership or an ongoing booki
   expect(response.status).toBe(409);
   expect(db.booking.findFirst).toHaveBeenCalledWith({
     where: {
-      membershipCancelledAt: null, time_end: { gt: now },
+      cancelledAt: null, membershipCancelledAt: null, time_end: { gt: now },
       OR: [{ assignedUserId: memberId }, { assignedUserId: null, users: { id: memberId } }],
       AND: [{ OR: [{ organizationId: null }, { organizationId, time_start: { lte: now } }] }],
     },

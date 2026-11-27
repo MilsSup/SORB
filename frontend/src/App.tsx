@@ -1,127 +1,87 @@
 import { useEffect, useState } from 'react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { Icon } from './ui';
 import { Brand } from './components/Brand';
 import { CalendarPage } from './components/CalendarPage';
 import { WorkspacePage } from './components/WorkspacePages';
 import { AccountPage } from './components/AccountPages';
-import { PreviewDialog } from './components/PreviewDialog';
-import type { DialogState } from './components/PreviewDialog';
-import { ResourceFormDialog } from './components/ResourceFormDialog';
+import { PreviewDialog, type DialogState } from './components/PreviewDialog';
 import { CancellationDialog } from './components/CancellationDialog';
-import { roleLabels } from './demo';
-import type { CancellationPreview, PreviewRole } from './demo';
+import { api, errorText, useToken, type Organization, type Account, type Booking, orgRoles, initials, setSession } from './api/client';
+import { WorkspaceContext, useWorkspace } from './api/workspace';
+import { localDay } from './api/dates';
 
-const navigation = [
-  { path: '/calendar', label: 'Календарь', icon: 'calendar' },
-  { path: '/resources', label: 'Ресурсы', icon: 'grid' },
-  { path: '/bookings', label: 'Мои бронирования', icon: 'clipboard' },
-  { path: '/approvals', label: 'Согласование', icon: 'approvals', count: 3 },
-];
-const management = [
-  { path: '/team', label: 'Участники', icon: 'users' },
-  { path: '/settings', label: 'Настройки', icon: 'settings' },
-];
-const pageTitles: Record<string, string> = {
-  '/calendar': 'Календарь ресурсов', '/resources': 'Ресурсы',
-  '/bookings': 'Мои бронирования', '/approvals': 'Согласование',
-  '/team': 'Участники', '/settings': 'Настройки организации',
-  '/organizations': 'Мои организации', '/profile': 'Мой профиль',
-  '/login': 'Вход', '/register': 'Регистрация',
-};
-
+const pages = [
+  { page:'calendar', title:'Календарь ресурсов', label:'Календарь',icon:'calendar' },
+  { page:'resources', title:'Ресурсы', label:'Ресурсы',icon:'grid' },
+  { page:'bookings', title:'Мои бронирования', label:'Мои бронирования',icon:'clipboard' },
+  { page:'approvals', title:'Согласование', label:'Согласование',icon:'approvals' },
+  { page:'team', title:'Участники', label:'Участники',icon:'users' },
+  { page:'settings', title:'Настройки организации', label:'Настройки',icon:'settings' },
+] as const;
 export function App() {
+  const token = useToken();
+  return <Session key={token ?? 'guest'} signedIn={!!token} />;
+}
+function Session({ signedIn }: { signedIn: boolean }) {
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+  return <QueryClientProvider client={client}>{signedIn ? <Authenticated /> : <Routes><Route path="/register" element={<AccountPage page="register" />} /><Route path="/login" element={<AccountPage page="login" />} /><Route path="*" element={<Navigate to="/login" replace />} /></Routes>}</QueryClientProvider>;
+}
+function Authenticated() {
+  const me = useQuery({ queryKey: ['me'], queryFn: async ({ signal }) => (await api.get<Account>('/auth/me', { signal })).data });
+  const organizations = useQuery({ queryKey: ['organizations'], queryFn: async ({ signal }) => (await api.get<Organization[]>('/organizations', { signal })).data });
+  const [picked, setPicked] = useState<string | null>(null);
+  const [dates, setDates] = useState<Record<string, string>>({});
+  if (me.isError || organizations.isError) return <main className="empty-state" role="alert"><p>{errorText(me.error ?? organizations.error)}</p><button className="button" onClick={() => { void me.refetch(); void organizations.refetch(); }}>Повторить</button><button className="button" onClick={() => setSession(null)}>Вернуться ко входу</button></main>;
+  if (!me.data || !organizations.data) return <main className="empty-state" role="status">Загружаем рабочее пространство…</main>;
+  const user = me.data, storageKey = 'rezervika-organization-' + user.id;
+  let preferred = picked;
+  if (!preferred) { try { preferred = localStorage.getItem(storageKey); } catch { /* optional storage */ } }
+  const org = organizations.data.find(row => row.id === preferred) ?? organizations.data[0] ?? null;
+  const selectOrg = (id: string) => { setPicked(id); try { localStorage.setItem(storageKey, id); } catch { /* optional storage */ } };
+  const day = (org && dates[org.id]) ?? localDay(new Date(), org?.timezone ?? 'UTC');
+  const changeDay = (value: string) => { if (org && value) setDates(previous => ({ ...previous, [org.id]: value })); };
+  return <WorkspaceContext.Provider value={{ user, org, organizations: organizations.data, selectOrg, day, changeDay }}><Shell key={org?.id ?? 'none'} /></WorkspaceContext.Provider>;
+}
+function Shell() {
   const location = useLocation();
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try { return localStorage.getItem('rezervika-theme') === 'dark' ? 'dark' : 'light'; }
-    catch { return 'light'; }
-  });
+  const { user, org, organizations, selectOrg } = useWorkspace();
+  const [theme, setTheme] = useState(() => { try { return localStorage.getItem('rezervika-theme') === 'dark' ? 'dark' : 'light'; } catch { return 'light'; } });
   const [dialog, setDialog] = useState<DialogState | null>(null);
-  const [toast, setToast] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [role, setRole] = useState<PreviewRole>('admin');
-  const [resourceFormOpen, setResourceFormOpen] = useState(false);
-  const [cancellation, setCancellation] = useState<CancellationPreview | null>(null);
-  const isAdmin = role === 'admin';
-  const canApprove = role !== 'employee';
-  const isCalendar = location.pathname === '/calendar' || location.pathname === '/';
-  const title = pageTitles[location.pathname] ?? 'Страница не найдена';
-
+  const [cancellation, setCancellation] = useState<Booking | null>(null);
+  const isAdmin = org?.role === 'ADMIN' || org?.role === 'OWNER';
+  const name = org?.name ?? 'Выбрать организацию', role = org ? orgRoles[org.role] : 'Нет организации';
+  const page = location.pathname.slice(1), isCalendar = page === 'calendar' || page === '';
+  const title = pages.find(p => p.page === page)?.title ?? (page === 'profile' ? 'Мой профиль' : page === 'organizations' ? 'Мои организации' : 'Календарь ресурсов');
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme;
-    try { localStorage.setItem('rezervika-theme', theme); } catch { /* Storage is optional. */ }
+    document.documentElement.dataset.theme = theme; document.documentElement.style.colorScheme = theme;
+    try { localStorage.setItem('rezervika-theme', theme); } catch { /* optional storage */ }
   }, [theme]);
-  useEffect(() => { document.title = `${title} — Резервика`; }, [title]);
-  useEffect(() => { window.scrollTo(0, 0); }, [location.pathname]);
-  useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(''), 5000);
-    return () => clearTimeout(timer);
-  }, [toast]);
-
-  const closeSidebar = () => setSidebarOpen(false);
-  const changeRole = (value: PreviewRole) => {
-    setRole(value);
-    setDialog(null);
-    setCancellation(null);
-    setResourceFormOpen(false);
-  };
-  const cancelBooking = (booking: CancellationPreview) => {
-    if ((!booking.own && !isAdmin) || booking.status === 'cancelled' || booking.status === 'completed') return;
-    setDialog(null);
-    setCancellation(booking);
-  };
-
-  if (location.pathname === '/login' || location.pathname === '/register') {
-    return <AccountPage page={location.pathname.slice(1) as 'login' | 'register'} role={role} />;
-  }
-
-  return <div className={`app-shell${isCalendar ? ' is-calendar' : ''}`}>
+  useEffect(() => { document.title = title + ' — Резервика'; window.scrollTo(0, 0); }, [title]);
+  const close = () => setSidebarOpen(false);
+  const cancel = (booking: Booking) => { if (booking.canCancel) { setDialog(null); setCancellation(booking); } };
+  if (['register','login',''].includes(page)) return <Navigate to={org ? '/calendar' : '/organizations'} replace />;
+  if (!org && !['profile','organizations'].includes(page)) return <Navigate to="/organizations" replace />;
+  const nav = (list: typeof pages[number][]) => list.map(item => <NavLink key={item.page} to={'/'+item.page} onClick={close}><Icon name={item.icon} size={19}/><span>{item.label}</span></NavLink>);
+  return <div className={'app-shell' + (isCalendar ? ' is-calendar' : '')}>
     <a className="skip-link" href="#main-content">Перейти к содержимому</a>
-    {sidebarOpen && <button className="sidebar-scrim" aria-label="Закрыть навигацию" onClick={closeSidebar} />}
-    <aside id="main-sidebar" className={`app-sidebar${sidebarOpen ? ' open' : ''}`} onKeyDown={event => { if (event.key === 'Escape') closeSidebar(); }}>
-      <Link className="brand" to="/calendar" aria-label="Резервика — календарь" onClick={closeSidebar}>
-        <Brand />
-      </Link>
-      <details className="organization-switcher">
-        <summary><span className="organization-avatar"><Icon name="building" size={19} /></span><span><strong>Медиацентр «Среда»</strong><small>Организация</small></span><Icon name="chevron-down" size={15} /></summary>
-        <div className="organization-menu"><div><span className="connection-dot" />Медиацентр «Среда»<Icon name="check" size={16} /></div><Link to="/organizations" onClick={event => { event.currentTarget.closest('details')?.removeAttribute('open'); closeSidebar(); }}>Мои организации<Icon name="arrow-up-right" size={16} /></Link></div>
-      </details>
-      <span className="nav-label">ПРОСТРАНСТВО</span>
-      <nav className="sidebar-navigation" aria-label="Основная навигация">
-        {navigation.filter(item => item.path !== '/approvals' || canApprove).map(item => <NavLink key={item.path} to={item.path} onClick={closeSidebar}><Icon name={item.icon} size={19} /><span>{item.label}</span>{item.count && <small>{isAdmin ? 3 : 2}</small>}</NavLink>)}
-      </nav>
-      {isAdmin && <><span className="nav-label management-label">УПРАВЛЕНИЕ</span><nav className="sidebar-navigation" aria-label="Управление организацией">{management.map(item => <NavLink key={item.path} to={item.path} onClick={closeSidebar}><Icon name={item.icon} size={19} /><span>{item.label}</span></NavLink>)}</nav></>}
-      <div className="sidebar-bottom">
-        <div className="sidebar-utility"><button onClick={() => setDialog({ type: 'help' })}><Icon name="help" size={18} />Помощь</button><button className="theme-switch" aria-label={theme === 'light' ? 'Включить тёмную тему' : 'Включить светлую тему'} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}><Icon name={theme === 'light' ? 'moon' : 'sun'} size={18} /></button></div>
-        <Link className="sidebar-profile" to="/profile" onClick={closeSidebar}><span className="avatar profile-avatar">КП</span><span><strong>Ксения Паздникова</strong><small>{roleLabels[role]}</small></span><Icon name="chevron-right" size={15} /></Link>
-      </div>
-    </aside>
-    <div className="app-workspace">
-      <header className="topbar">
-        <div className="topbar-location"><button className="icon-button mobile-menu" aria-label="Открыть навигацию" aria-expanded={sidebarOpen} aria-controls="main-sidebar" onClick={() => setSidebarOpen(!sidebarOpen)}><Icon name="menu" /></button><Icon name="building" size={17} /><span>Медиацентр «Среда»</span><span className="breadcrumb-separator">/</span><strong>{title}</strong></div>
-        <div className="topbar-actions">
-          <label className="role-picker"><Icon name="user" size={15} /><select aria-label="Роль просмотра" value={role} onChange={event => changeRole(event.target.value as PreviewRole)}><option value="admin">Администратор</option><option value="employee">Сотрудник</option><option value="responsible">Ответственный</option></select></label>
-          <button className="icon-button" aria-label="Поиск по пространству" onClick={() => setDialog({ type: 'search' })}><Icon name="search" size={19} /></button>
-          <button className="icon-button notification-button" aria-label={`Уведомления: новых — ${isAdmin ? 3 : canApprove ? 2 : 1}`} onClick={() => setDialog({ type: 'notifications' })}><Icon name="bell" size={19} /><span /></button>
-          <Link to="/profile" className="avatar topbar-avatar" aria-label="Профиль Ксении Паздниковой">КП</Link>
-        </div>
-      </header>
-      <main id="main-content" className="main-content">
-        <div className="page-heading">{isCalendar ? <div className="calendar-heading-copy"><h1>{title}</h1><p>Помещения, техника и команда — в одном расписании.</p></div> : <h1>{title}</h1>}{['/calendar', '/resources', '/bookings'].includes(location.pathname) && <button className="button button-primary new-booking-button" onClick={() => setDialog({ type: 'booking' })}><Icon name="plus" size={18} />Новое бронирование</button>}</div>
-        <Routes>
-          <Route path="/" element={<Navigate to="/calendar" replace />} />
-          <Route path="/calendar" element={<CalendarPage role={role} onEvent={event => setDialog({ type: 'event', event })} onInfo={setToast} />} />
-          {(['resources', 'bookings', 'approvals', 'team', 'settings'] as const).map(page => <Route key={page} path={`/${page}`} element={((page === 'team' || page === 'settings') && !isAdmin) || (page === 'approvals' && !canApprove) ? <Navigate to="/calendar" replace /> : <WorkspacePage key={`${page}-${role}`} page={page} role={role} onAddResource={() => { if (isAdmin) setResourceFormOpen(true); }} onCancelBooking={cancelBooking} />} />)}
-          {(['organizations', 'profile'] as const).map(page => <Route key={page} path={`/${page}`} element={<AccountPage page={page} role={role} />} />)}
-          <Route path="*" element={<div className="not-found"><Icon name="search" size={36} /><h2>Страница не найдена</h2><Link to="/calendar" className="button">Открыть календарь</Link></div>} />
-        </Routes>
-      </main>
-    </div>
-    {dialog && <PreviewDialog state={dialog} role={role} onCancelBooking={cancelBooking} onClose={() => setDialog(null)} />}
-    {resourceFormOpen && isAdmin && <ResourceFormDialog onClose={() => setResourceFormOpen(false)} />}
-    {cancellation && <CancellationDialog booking={cancellation} onClose={() => setCancellation(null)} />}
-    {toast && <div className="toast" role="status"><Icon name="info" size={19} /><p>{toast}</p><button className="icon-button small" aria-label="Закрыть сообщение" onClick={() => setToast('')}><Icon name="x" size={16} /></button></div>}
+    {sidebarOpen && <button className="sidebar-scrim" aria-label="Закрыть навигацию" onClick={close}/>}
+    <aside id="main-sidebar" className={'app-sidebar'+(sidebarOpen?' open':'')} onKeyDown={e=>{ if(e.key==='Escape')close(); }}>
+      <Link className="brand" to="/calendar" onClick={close} aria-label="Резервика — календарь"><Brand/></Link>
+      <details className="organization-switcher"><summary><span className="organization-avatar"><Icon name="building" size={19}/></span><span><strong>{name}</strong><small>Организация</small></span><Icon name="chevron-down" size={15}/></summary><div className="organization-menu">{organizations.map(o=><Link key={o.id} to="/calendar" onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');selectOrg(o.id);close();}}>{o.name}{o.id===org?.id&&<Icon name="check" size={16}/>}</Link>)}<Link to="/organizations" onClick={e=>{e.currentTarget.closest('details')?.removeAttribute('open');close();}}>Мои организации<Icon name="arrow-up-right" size={16}/></Link></div></details>
+      <span className="nav-label">ПРОСТРАНСТВО</span><nav className="sidebar-navigation" aria-label="Основная навигация">{nav(pages.slice(0,isAdmin ? 4 : 3))}</nav>
+      {isAdmin&&<><span className="nav-label management-label">УПРАВЛЕНИЕ</span><nav className="sidebar-navigation" aria-label="Управление организацией">{nav(pages.slice(4))}</nav></>}
+      <div className="sidebar-bottom"><div className="sidebar-utility"><button onClick={()=>setDialog({type:'help'})}><Icon name="help" size={18}/>Помощь</button><button className="theme-switch" aria-label="Сменить тему" onClick={()=>setTheme(theme==='light'?'dark':'light')}><Icon name={theme==='light'?'moon':'sun'} size={18}/></button></div>
+      <Link className="sidebar-profile" to="/profile" onClick={close}><span className="avatar profile-avatar">{initials(user.name)}</span><span><strong>{user.name}</strong><small>{role}</small></span><Icon name="chevron-right" size={15}/></Link></div></aside>
+    <div className="app-workspace"><header className="topbar"><div className="topbar-location"><button className="icon-button mobile-menu" aria-label="Открыть навигацию" aria-expanded={sidebarOpen} onClick={()=>setSidebarOpen(!sidebarOpen)}><Icon name="menu"/></button><Icon name="building" size={17}/><span>{name}</span><span className="breadcrumb-separator">/</span><strong>{title}</strong></div><div className="topbar-actions"><span className="role-picker"><Icon name="user" size={15}/>{role}</span><button className="icon-button" aria-label="Поиск ресурсов" onClick={()=>setDialog({type:'search'})}><Icon name="search" size={19}/></button><Link to="/profile" className="avatar topbar-avatar" aria-label="Мой профиль">{initials(user.name)}</Link></div></header>
+      <main id="main-content" className="main-content"><div className="page-heading"><div className={isCalendar?'calendar-heading-copy':undefined}><h1>{title}</h1>{isCalendar&&<p>Помещения, техника и команда — в одном расписании.</p>}</div>{org&&['calendar','resources','bookings'].includes(page)&&<button className="button button-primary new-booking-button" onClick={()=>setDialog({type:'booking'})}><Icon name="plus" size={18}/>Новое бронирование</button>}</div>
+      <Routes><Route path="/calendar" element={<CalendarPage onEvent={event=>setDialog({type:'event',event})}/>}/>
+      {(['resources','bookings','approvals','team','settings'] as const).map(p=><Route key={p} path={'/'+p} element={<WorkspacePage page={p} role={isAdmin?'admin':'employee'} onCancelBooking={cancel}/>}/>)}
+      <Route path="/organizations" element={<AccountPage page="organizations"/>}/><Route path="/profile" element={<AccountPage page="profile"/>}/><Route path="*" element={<Navigate to="/calendar" replace/>}/></Routes></main></div>
+    {dialog&&<PreviewDialog state={dialog} onClose={()=>setDialog(null)} onCancelBooking={cancel}/>}
+    {cancellation&&<CancellationDialog booking={cancellation} onClose={()=>setCancellation(null)}/>}
   </div>;
 }
+

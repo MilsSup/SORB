@@ -6,7 +6,7 @@ import { membershipTransaction } from './organizations/transaction.js';
 
 const scope = { tags: ['Bookings'], security: [{ bearerAuth: [] }] };
 const path = '/organizations/{organizationId}/bookings';
-const params = z.object({ organizationId: z.uuid() });
+const params = z.object({ organizationId: z.uuid().transform(value => value.toLowerCase()) });
 const instant = z.iso.datetime({ offset: true });
 const integerId = z.number().int().positive().max(2_147_483_647);
 const ref = z.object({ id: integerId, name: z.string() });

@@ -1,39 +1,71 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import type { CalendarEvent, CancellationPreview, PreviewRole } from '../demo';
-import { calendarCancellation, demoResources } from '../demo';
+import { api, errorText, initials, resourceTypes, type Booking } from '../api/client';
+import { displayDate, localTime, localDay, toInstant } from '../api/dates';
+import { useResources, useWorkspace } from '../api/workspace';
 import { Icon, StatusBadge } from '../ui';
 import { TimeInput } from './TimeInput';
 
-export type DialogState = { type: 'booking' } | { type: 'event'; event: CalendarEvent } | { type: 'notifications' } | { type: 'search' } | { type: 'help' };
-const fmt = (n: number) => `${String(Math.floor(n)).padStart(2, '0')}:${n % 1 ? '30' : '00'}`;
+export type DialogState = { type: 'booking' } | { type: 'event'; event: Booking } | { type: 'search' } | { type: 'help' };
+interface Props { state: DialogState; onClose: () => void; onCancelBooking: (booking:Booking) => void }
 
-export function PreviewDialog({ state, role, onCancelBooking, onClose }: { state: DialogState; role: PreviewRole; onCancelBooking: (booking: CancellationPreview) => void; onClose: () => void }) {
+export function PreviewDialog({ state, onClose, onCancelBooking }: Props) {
+  const { org, day, changeDay } = useWorkspace();
+  const zone = org?.timezone ?? 'UTC';
+  const resources = useResources();
+  const cache = useQueryClient();
   const ref = useRef<HTMLDialogElement>(null);
-  const [search, setSearch] = useState('');
-  const [notice, setNotice] = useState('');
-  const [selected, setSelected] = useState([1, 3, 5]);
-  const [startTime, setStartTime] = useState('13:00');
-  const [endTime, setEndTime] = useState('15:00');
-  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => { dialog?.close(); }; }, []);
-  const title = state.type === 'booking' ? 'Новое бронирование' : state.type === 'event' ? state.event.title : state.type === 'notifications' ? 'Уведомления' : state.type === 'search' ? 'Поиск по пространству' : 'Работа с бронированиями';
-  const resources = state.type === 'event' ? demoResources.filter(resource => resource.events.some(event => event.id === state.event.id)) : [];
-  return <dialog ref={ref} className={`preview-dialog dialog-${state.type}`} onCancel={event => { event.preventDefault(); onClose(); }} onClick={event => { if (event.target === event.currentTarget) onClose(); }} aria-labelledby="dialog-title">
-    <div className="dialog-header"><div><span className="eyebrow">МЕДИАЦЕНТР «СРЕДА»</span><h2 id="dialog-title">{title}</h2></div><button className="icon-button" aria-label="Закрыть окно" autoFocus onClick={onClose}><Icon name="x" /></button></div>
-    {state.type === 'booking' && <form className="booking-form" onSubmit={event => { event.preventDefault(); setNotice('Создание бронирования недоступно.'); }}>
-      
-      <label className="field">Название<input required placeholder="Например, съёмка новой коллекции" /></label>
-      <div className="form-columns"><label className="field">Дата<input type="date" defaultValue="2026-10-19" required /></label><TimeInput className="field" label="Начало" name="startTime" value={startTime} onChange={value => { setStartTime(value); setNotice(''); }} required /><TimeInput className="field" label="Окончание" name="endTime" value={endTime} after={startTime} onChange={value => { setEndTime(value); setNotice(''); }} required /></div>
-      <p className="field-hint"><Icon name="clock" size={14} />Барнаул · UTC+7. Один интервал для всех ресурсов.</p>
-      <fieldset className="resource-picker"><legend>Ресурсы <span>{selected.length} выбрано</span></legend>{demoResources.map(resource => <label key={resource.id}><input type="checkbox" checked={selected.includes(resource.id)} onChange={() => setSelected(selected.includes(resource.id) ? selected.filter(id => id !== resource.id) : [...selected, resource.id])} /><span className="resource-icon"><Icon name={resource.icon} size={18} /></span><span><strong>{resource.name}</strong><small>{resource.meta}</small></span><Icon name={selected.includes(resource.id) ? 'check' : 'plus'} size={16} /></label>)}</fieldset>
-      <label className="field">Описание <span className="optional">необязательно</span><textarea placeholder="Что нужно знать ответственным" rows={3} /></label>
-      <div className="inline-notice"><Icon name="info" size={18} /><p>Заявка с ручным согласованием удерживает время ресурсов до решения ответственных. Срок согласования — 24 часа.</p></div>
-      {notice && <p className="booking-preview-notice" role="status">{notice}</p>}
-      <div className="dialog-footer"><button className="button button-primary" type="submit" disabled={selected.length === 0}>Создать бронирование<Icon name="arrow-right" size={16} /></button></div>
-    </form>}
-    {state.type === 'event' && <div className="event-details"><StatusBadge status={state.event.status} /><div className="event-date-info"><Icon name="calendar" size={20} /><div><strong>19 октября 2026</strong><span>{fmt(state.event.start)}–{fmt(state.event.start + state.event.duration)} · Барнаул, UTC+7</span></div></div><h3>Ресурсы в заявке <span>{resources.length}</span></h3><div className="detail-resource-list">{resources.map(resource => <div key={resource.id}><span className="resource-icon"><Icon name={resource.icon} size={18} /></span><div><strong>{resource.name}</strong><small>{resource.meta}</small></div><span className={`resource-decision ${state.event.status === 'pending' && resource.id !== 7 && resource.id !== 2 ? 'awaiting' : ''}`}><Icon name={state.event.status === 'pending' && resource.id !== 7 && resource.id !== 2 ? 'clock' : 'check'} size={14} />{state.event.status === 'pending' && resource.id !== 7 && resource.id !== 2 ? 'Ожидает решения' : resource.id === 7 || resource.id === 2 ? 'Автоматически' : 'Одобрено'}</span></div>)}</div><div className="event-author"><span className="avatar">{state.event.owner.slice(0, 1)}{state.event.owner.split(' ')[1]?.slice(0, 1)}</span><div><small>Автор бронирования</small><strong>{state.event.owner}</strong></div></div><h3>История заявки</h3><div className="history-item"><span /><div><strong>Заявка создана</strong><p>16 октября, 15:40 · {state.event.owner}</p></div></div><div className="history-item"><span /><div><strong>{state.event.status === 'pending' ? 'Отправлено ответственным' : 'Ресурсы согласованы'}</strong><p>{state.event.status === 'pending' ? 'Решение принимается отдельно по каждому ресурсу' : 'Автоматическое подтверждение и решения ответственных'}</p></div></div><div className="dialog-footer"><div className="event-detail-actions">{state.event.status !== 'completed' && (role === 'admin' || calendarCancellation(state.event).own) && <button className="button button-danger-outline" onClick={() => onCancelBooking(calendarCancellation(state.event))}><Icon name="x" size={15} />Отменить бронирование</button>}<button className="button" onClick={onClose}>Закрыть</button></div></div></div>}
-    {state.type === 'notifications' && <div className="notification-list"><p className="form-intro">Сегодня, 19 октября <span className="count-pill">{role === 'admin' ? 3 : role === 'responsible' ? 2 : 1} новых</span></p>{[{ icon: 'approvals', title: 'Новая заявка на согласование', text: 'Адум Джидда · «Предметная съёмка». Нужны студия, фотограф и циклорама.', time: '10 минут назад', tone: 'amber' }, { icon: 'check', title: 'Бронирование подтверждено', text: 'Все ресурсы для встречи с клиентом согласованы. Начало в 13:00.', time: '35 минут назад', tone: 'green' }, { icon: 'users', title: 'Заявка на вступление', text: 'Адум Джидда хочет присоединиться к медиацентру «Среда».', time: '1 час назад', tone: 'purple' }].filter(note => role === 'admin' || (role === 'responsible' ? note.icon !== 'users' : note.icon === 'check')).map(note => <div className="notification-item" key={note.title}><span className={`notification-icon ${note.tone}`}><Icon name={note.icon} size={19} /></span><div><h3>{note.title}</h3><p>{note.text}</p><small>{note.time}</small></div><i /></div>)}<p className="notification-note">Уведомления о событиях доступны внутри приложения.</p></div>}
-    {state.type === 'search' && <div className="global-search"><label className="field"><span className="sr-only">Поиск ресурсов</span><div className="global-search-field"><Icon name="search" /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Название ресурса…" /></div></label><span className="eyebrow">РЕСУРСЫ ОРГАНИЗАЦИИ</span>{demoResources.filter(resource => resource.name.toLowerCase().includes(search.toLowerCase())).map(resource => <Link to="/resources" key={resource.id} onClick={onClose}><span className="resource-icon"><Icon name={resource.icon} size={18} /></span><span><strong>{resource.name}</strong><small>{resource.meta}</small></span><Icon name="arrow-up-right" size={16} /></Link>)}{!demoResources.some(resource => resource.name.toLowerCase().includes(search.toLowerCase())) && <p className="form-intro">Ничего не найдено. Попробуйте другое название.</p>}</div>}
-    {state.type === 'help' && <div className="help-content">{[{ icon: 'calendar', title: 'Начните с календаря', text: 'В расписании дня видно, когда свободны помещения, оборудование, специалисты и спецзоны.' }, { icon: 'layers', title: 'Соберите один набор', text: 'Укажите единое время для всех ресурсов. Помещение, камера и фотограф попадут в одну заявку.' }, { icon: 'approvals', title: 'Дождитесь согласования', text: 'Ответственные принимают решение по каждому ресурсу. На это время выбранный набор удерживается.' }].map(item => <div className="help-step" key={item.title}><span className="resource-icon"><Icon name={item.icon} /></span><div><h3>{item.title}</h3><p>{item.text}</p></div></div>)}</div>}
+  const draft = useRef<{key:string; requestId:string} | null>(null);
+  const [search,setSearch] = useState('');
+  const [date,setDate] = useState(day);
+  const [selected,setSelected] = useState<number[]>([]);
+  const [start,setStart] = useState('10:00');
+  const [end,setEnd] = useState('11:00');
+  const [notice,setNotice] = useState('');
+  const [busy,setBusy] = useState(false);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => { dialog?.close(); };
+  }, []);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || !org || !selected.length) return;
+    const values = new FormData(e.currentTarget);
+    setBusy(true);
+    setNotice('');
+    try {
+      const input = { name:String(values.get('name')).trim(), description:String(values.get('description') ?? '').trim(),
+        resourceIds:[...selected].sort((a,b)=>a-b), startAt:toInstant(date,start,zone), endAt:toInstant(date,end,zone) };
+      const key = JSON.stringify(input);
+      if (draft.current?.key !== key) draft.current = { key, requestId:crypto.randomUUID() };
+      await api.post('/organizations/'+org.id+'/bookings', { ...input, requestId:draft.current.requestId });
+      changeDay(date);
+      await cache.invalidateQueries({ queryKey:['bookings',org.id] });
+      onClose();
+    } catch (err) { setNotice(errorText(err)); } finally { setBusy(false); }
+  }
+  const booking = state.type === 'event' ? state.event : null;
+  const title = booking?.name ?? (state.type==='booking'?'Новое бронирование':state.type==='search'?'Поиск по пространству':'Работа с бронированиями');
+  const close = () => { if (!busy) onClose(); };
+  const available = resources.data ?? [];
+  return <dialog ref={ref} aria-labelledby="dialog-title" className={'preview-dialog dialog-'+state.type} onCancel={e=>{e.preventDefault();close();}} onClick={e=>{if(e.target===e.currentTarget)close();}}>
+    <div className="dialog-header"><div><span className="eyebrow">{org?.name}</span><h2 id="dialog-title">{title}</h2></div><button className="icon-button" aria-label="Закрыть окно" disabled={busy} onClick={close}><Icon name="x"/></button></div>
+    {state.type==='booking'&&<form className="booking-form" onSubmit={submit}>
+      <label className="field">Название<input name="name" maxLength={255} required placeholder="Например, встреча проектной группы"/></label>
+      <div className="form-columns"><label className="field">Дата<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label><TimeInput className="field" label="Начало" value={start} onChange={setStart} required/><TimeInput className="field" label="Окончание" value={end} after={start} onChange={setEnd} required/></div>
+      <p className="field-hint"><Icon name="clock" size={14}/>{zone}. Один интервал для всех ресурсов.</p>
+      <fieldset className="resource-picker"><legend>Ресурсы <span>{selected.length} выбрано</span></legend>{resources.isPending&&<p role="status">Загружаем ресурсы…</p>}{resources.isError&&<p role="alert">{errorText(resources.error)} <button type="button" onClick={()=>void resources.refetch()}>Повторить</button></p>}{resources.isSuccess&&!available.length&&<p>В организации пока нет ресурсов.</p>}
+      {available.map(r=><label key={r.id}><input type="checkbox" checked={selected.includes(r.id)} onChange={()=>setSelected(ids=>ids.includes(r.id)?ids.filter(id=>id!==r.id):[...ids,r.id])}/><span className="resource-icon"><Icon name={resourceTypes[r.category].icon} size={18}/></span><span><strong>{r.name}</strong><small>{r.requiresApproval?'На согласование':'Автоподтверждение'}</small></span><Icon name={selected.includes(r.id)?'check':'plus'} size={16}/></label>)}</fieldset>
+      <label className="field">Описание <span className="optional">необязательно</span><textarea name="description" maxLength={4000} rows={3}/></label>
+      {notice&&<p className="booking-preview-notice" role="alert">{notice}</p>}
+      <div className="dialog-footer"><button className="button button-primary" disabled={busy||!selected.length} type="submit">{busy?'Создаём…':'Создать бронирование'}<Icon name="arrow-right" size={16}/></button></div></form>}
+    {booking&&<div className="event-details"><StatusBadge status={booking.status}/><div className="event-date-info"><Icon name="calendar"/><div><strong>{displayDate(booking.startAt,zone)}</strong><span>{localTime(booking.startAt,zone)}–{localDay(booking.startAt,zone)!==localDay(booking.endAt,zone)&&displayDate(booking.endAt,zone)+' '}{localTime(booking.endAt,zone)} · {zone}</span></div></div>
+    {booking.description&&<p>{booking.description}</p>}<h3>Ресурсы в заявке <span>{booking.resources.length}</span></h3><div className="detail-resource-list">{booking.resources.map(r=><div key={r.id}><span className="resource-icon"><Icon name="layers"/></span><strong>{r.name}</strong></div>)}</div>
+    <div className="event-author"><span className="avatar">{initials(booking.author.name)}</span><div><small>Автор бронирования</small><strong>{booking.author.name}</strong></div></div>{booking.cancellationReason&&<p>Причина отмены: {booking.cancellationReason}</p>}<div className="dialog-footer"><div className="event-detail-actions">{booking.canCancel&&<button className="button button-danger-outline" onClick={()=>onCancelBooking(booking)}>Отменить бронирование</button>}<button className="button" onClick={close}>Закрыть</button></div></div></div>}
+    {state.type==='search'&&<div className="global-search"><label className="field">Название ресурса<input value={search} onChange={e=>setSearch(e.target.value)}/></label>{resources.isError&&<p role="alert">{errorText(resources.error)}</p>}{available.filter(r=>r.name.toLowerCase().includes(search.toLowerCase())).map(r=><Link key={r.id} to="/resources" onClick={close}>{r.name}<Icon name={resourceTypes[r.category].icon}/></Link>)}</div>}
+    {state.type==='help'&&<div className="help-content"><p>Выберите дату в календаре. Нажмите «Новое бронирование», укажите интервал и отметьте нужные ресурсы. Созданная заявка появится в календаре и в разделе «Мои бронирования».</p></div>}
   </dialog>;
 }
+
