@@ -1,29 +1,46 @@
-import { useEffect, useState } from 'react';
-import { categories as demoCategories, demoResources, resourceGroups } from '../demo';
-import type { CancellationPreview, ResourceCategory as CalendarCategory } from '../demo';
+import { useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { categories as demoCategories } from '../demo';
+import type { ResourceCategory as CalendarCategory } from '../demo';
+import {
+  api, errorText, exceptionKindLabels, initials, orgRoles, resourceTypes,
+  type Booking, type Member, type Organization, type Resource,
+} from '../api/client';
+import { displayDate, localDay, localTime } from '../api/dates';
+import {
+  useApprovals, useBookings, useGroups, useJoinRequests, useMembers, useOrgSchedule, useResources, useWorkspace,
+} from '../api/workspace';
 import { Icon, StatusBadge } from '../ui';
-import './workspace-pages.css';
+import { ResourceExceptionDialog } from './ResourceExceptionDialog';
+import { ResourceFormDialog } from './ResourceFormDialog';
+import { ResourceGalleryDialog, ResourceMediaImage } from './ResourceMedia';
 import { TimeInput } from './TimeInput';
+import './workspace-pages.css';
 
 type Page = 'resources' | 'bookings' | 'approvals' | 'team' | 'settings';
 type ResourceCategory = 'all' | CalendarCategory;
 type WorkspaceRole = 'admin' | 'employee' | 'responsible';
-type WorkspacePageProps = { page: Page; role: WorkspaceRole; onAddResource: () => void; onCancelBooking: (booking: CancellationPreview) => void };
-
-const resourcePresentation: Record<number, { categoryName: string; illustration: string; responsible: string; initials: string; automatic: boolean; maintenance?: boolean }> = {
-  1: { categoryName: 'Помещение', illustration: 'studio', responsible: 'Ксения Паздникова', initials: 'КП', automatic: false },
-  2: { categoryName: 'Помещение', illustration: 'meeting', responsible: 'Автоматически', initials: '', automatic: true },
-  3: { categoryName: 'Оборудование', illustration: 'camera', responsible: 'Ксения Паздникова', initials: 'КП', automatic: false },
-  4: { categoryName: 'Оборудование', illustration: 'light', responsible: 'Вячеслав Черданцев', initials: 'ВЧ', automatic: false, maintenance: true },
-  5: { categoryName: 'Специалист', illustration: 'photographer', responsible: 'Никита Пчелинцев', initials: 'НП', automatic: false },
-  6: { categoryName: 'Специалист', illustration: 'podcast', responsible: 'Вячеслав Черданцев', initials: 'ВЧ', automatic: false },
-  7: { categoryName: 'Специальная зона', illustration: 'quiet', responsible: 'Автоматически', initials: '', automatic: true },
+type WorkspacePageProps = {
+  page: Page;
+  role: WorkspaceRole;
+  onAddResource?: () => void;
+  onCancelBooking: (booking: Booking) => void;
+  onEditBooking?: (booking: Booking) => void;
 };
-const resources = demoResources.map(resource => ({ ...resource, ...resourcePresentation[resource.id], detail: resource.meta }));
-const responsibleResourceNames = resources.filter(resource => resource.responsible === 'Ксения Паздникова').map(resource => resource.name);
+
 const serviceModeLabels = { office: 'Услуга очно', remote: 'Услуга онлайн', hybrid: 'Очно или онлайн' };
-const resourcePlacementId = (resource: typeof resources[number]) => resource.category === 'rooms' ? `room-${resource.id}` : resource.roomId ? `room-${resource.roomId}` : resource.location;
-const resourceRoomName = (roomId: number | undefined) => resources.find(resource => resource.id === roomId)?.name;
+const dayNames = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+const timezones = [
+  { value: 'Asia/Barnaul', label: 'Барнаул · Asia/Barnaul (UTC+7)' },
+  { value: 'Asia/Novosibirsk', label: 'Новосибирск · Asia/Novosibirsk (UTC+7)' },
+  { value: 'Europe/Moscow', label: 'Москва · Europe/Moscow (UTC+3)' },
+  { value: 'Europe/Kaliningrad', label: 'Калининград · Europe/Kaliningrad (UTC+2)' },
+  { value: 'Asia/Yekaterinburg', label: 'Екатеринбург · Asia/Yekaterinburg (UTC+5)' },
+  { value: 'Asia/Krasnoyarsk', label: 'Красноярск · Asia/Krasnoyarsk (UTC+7)' },
+  { value: 'Asia/Irkutsk', label: 'Иркутск · Asia/Irkutsk (UTC+8)' },
+  { value: 'Asia/Vladivostok', label: 'Владивосток · Asia/Vladivostok (UTC+10)' },
+  { value: 'UTC', label: 'UTC' },
+];
 
 function SearchField({ placeholder, value, onChange }: { placeholder: string; value?: string; onChange?: (value: string) => void }) {
   return <label className="wp-search"><Icon name="search" size={17} /><input aria-label={placeholder} placeholder={placeholder} value={value} onChange={event => onChange?.(event.target.value)} /></label>;
@@ -33,161 +50,657 @@ function ResourceArtwork({ kind, icon }: { kind: string; icon: string }) {
   return <div className={`wp-artwork wp-artwork-${kind}`} aria-hidden="true"><Icon name={icon} size={34} strokeWidth={1.5} /></div>;
 }
 
-function ResourcesPage({ role, onAddResource }: Pick<WorkspacePageProps, 'role' | 'onAddResource'>) {
+function ResourcesPage({ role }: Pick<WorkspacePageProps, 'role'>) {
+  const { org, user } = useWorkspace();
+  const cache = useQueryClient();
+  const resourcesQuery = useResources();
+  const groupsQuery = useGroups();
   const [category, setCategory] = useState<ResourceCategory>('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [groupId, setGroupId] = useState('all');
+  const [approval, setApproval] = useState<'all' | 'auto' | 'manual'>('all');
   const [location, setLocation] = useState('all');
   const [showFilters, setShowFilters] = useState(false);
-  const categories = demoCategories.map(category => ({ ...category, title: category.label }));
-  const locations = Array.from(new Map(resources.map(resource => [resourcePlacementId(resource), { id: resourcePlacementId(resource), name: resource.category === 'rooms' ? resource.name : resourceRoomName(resource.roomId) ?? resource.location }])).values());
-  const filtersCount = Number(groupId !== 'all') + Number(location !== 'all');
-  const visible = resources.filter(resource => (category === 'all' || resource.category === category)
-    && (groupId === 'all' || resource.groupIds.includes(groupId))
-    && (location === 'all' || resourcePlacementId(resource) === location)
-    && `${resource.name} ${resource.detail} ${resource.location}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const [formState, setFormState] = useState<{ open: true; resource?: Resource } | null>(null);
+  const [exceptionTargetId, setExceptionTargetId] = useState<number | null>(null);
+  const [galleryTargetId, setGalleryTargetId] = useState<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [actionError, setActionError] = useState('');
+  const [busyId, setBusyId] = useState<number | null>(null);
+
+  if (resourcesQuery.isPending) return <div className="wp-page"><div className="empty-state" role="status">Загружаем ресурсы…</div></div>;
+  if (resourcesQuery.isError) return <div className="wp-page"><div className="empty-state" role="alert"><p>{errorText(resourcesQuery.error)}</p><button type="button" className="wp-button" data-wp-local onClick={() => void resourcesQuery.refetch()}>Повторить</button></div></div>;
+
+  const resources = resourcesQuery.data ?? [];
+  const groups = groupsQuery.data ?? [];
+  const exceptionTarget = exceptionTargetId === null ? null : resources.find(r => r.id === exceptionTargetId) ?? null;
+  const galleryTarget = galleryTargetId === null ? null : resources.find(r => r.id === galleryTargetId) ?? null;
+  const categories = demoCategories.map(item => ({
+    ...item,
+    title: item.label,
+    count: item.id === 'all' ? resources.length : resources.filter(resource => resourceTypes[resource.category].group === item.id).length,
+  }));
+  const locations = Array.from(new Set(resources.map(resource => resource.location?.trim()).filter((value): value is string => !!value)));
+  const filtersCount = Number(groupId !== 'all') + Number(approval !== 'all') + Number(location !== 'all');
+  const needle = query.trim().toLocaleLowerCase('ru');
+  const roomMap = new Map(resources.filter(r => r.category === 'room').map(r => [r.id, r.name]));
+  const visible = resources.filter(resource => {
+    const type = resourceTypes[resource.category];
+    return (category === 'all' || type.group === category)
+      && (groupId === 'all' || resource.groups.some(g => String(g.id) === groupId))
+      && (approval === 'all' || (approval === 'manual' ? resource.requiresApproval : !resource.requiresApproval))
+      && (location === 'all' || (resource.location?.trim() ?? '') === location)
+      && `${resource.name} ${resource.description ?? ''} ${resource.characteristic ?? ''} ${resource.location ?? ''}`.toLocaleLowerCase('ru').includes(needle);
+  });
+
+  async function removeResource(resourceId: number) {
+    if (!org || busyId !== null) return;
+    setBusyId(resourceId);
+    setActionError('');
+    try {
+      await api.delete(`/organizations/${org.id}/resources/${resourceId}`);
+      await cache.invalidateQueries({ queryKey: ['resources', org.id] });
+      await cache.invalidateQueries({ queryKey: ['bookings', org.id] });
+      await cache.invalidateQueries({ queryKey: ['approvals', org.id] });
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setActionError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return <div className="wp-page">
     <div className="wp-toolbar"><div className="wp-tabs" aria-label="Категории ресурсов">{categories.map(tab => <button type="button" key={tab.id} aria-pressed={category === tab.id} className={category === tab.id ? 'wp-tab wp-tab-active' : 'wp-tab'} onClick={() => setCategory(tab.id)}>{tab.title}<span>{tab.count}</span></button>)}</div></div>
-    <div className="wp-toolbar wp-resource-toolbar"><SearchField placeholder="Найти ресурс" value={query} onChange={setQuery} /><div className="wp-toolbar-right"><button type="button" className={`wp-button${showFilters ? ' wp-filter-active' : ''}`} data-wp-local aria-expanded={showFilters} aria-controls="resource-filters" onClick={() => setShowFilters(!showFilters)}><Icon name="filter" size={15} />Фильтры{filtersCount > 0 && <span className="wp-filter-count">{filtersCount}</span>}</button><span className="wp-view-switch"><button type="button" className={view === 'grid' ? 'wp-view-active' : ''} aria-pressed={view === 'grid'} aria-label="Карточки ресурсов" onClick={() => setView('grid')}><Icon name="grid" size={16} /></button><button type="button" className={view === 'list' ? 'wp-view-active' : ''} aria-pressed={view === 'list'} aria-label="Список ресурсов" onClick={() => setView('list')}><span className="wp-list-icon"><i /><i /><i /></span></button></span>{role === 'admin' && <button type="button" className="wp-button wp-button-brand wp-add-resource" data-wp-local onClick={onAddResource}><Icon name="plus" size={16} />Добавить ресурс</button>}</div></div>
-    {showFilters && <div className="wp-resource-filters" id="resource-filters"><label>Группа<select value={groupId} onChange={event => setGroupId(event.target.value)}><option value="all">Все группы</option>{resourceGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label><label>Размещение<select value={location} onChange={event => setLocation(event.target.value)}><option value="all">Все места</option>{locations.map(place => <option key={place.id} value={place.id}>{place.name}</option>)}</select></label>{filtersCount > 0 && <button type="button" className="wp-button" data-wp-local onClick={() => { setGroupId('all'); setLocation('all'); }}>Сбросить</button>}</div>}
-    <div className={`wp-resource-grid${view === 'list' ? ' wp-resources-list' : ''}`}>{visible.map(resource => <article className={`wp-resource-card${resource.maintenance ? ' wp-resource-maintenance' : ''}`} key={resource.name}>
-      <div className="wp-resource-image"><ResourceArtwork kind={resource.illustration} icon={resource.icon} /><span className="wp-category-label">{resource.categoryName}</span>{resource.maintenance && <span className="wp-maintenance-label"><span />Обслуживание с 16:00</span>}</div>
-      <div className="wp-resource-body"><h2>{resource.name}</h2><p className="wp-resource-description">{resource.detail}</p><div className="wp-resource-groups">{resource.groupIds.map(id => resourceGroups.find(group => group.id === id)).filter(group => group !== undefined).map(group => <span key={group.id}>{group.name}</span>)}</div><p className="wp-resource-location"><Icon name="map-pin" size={13} /><span>{resource.category === 'people' && <small>Место оказания услуги</small>}{resource.location || 'Место не указано'}</span></p>{resource.category === 'people' && resource.serviceMode ? <p className="wp-resource-placement"><Icon name={resource.serviceMode === 'remote' ? 'monitor' : 'users'} size={12} />{serviceModeLabels[resource.serviceMode]}</p> : resource.mobility && <p className="wp-resource-placement"><Icon name={resource.mobility === 'portable' ? 'arrow-up-right' : 'building'} size={12} /><span>{resource.mobility === 'portable' ? 'Можно переносить' : 'Стационарный ресурс'}{resource.roomId && <> · {resource.mobility === 'portable' ? 'выдача' : 'размещение'}: {resourceRoomName(resource.roomId)}</>}</span></p>}<div className="wp-resource-bottom"><span className={resource.automatic ? 'wp-auto-label' : 'wp-manual-label'}><Icon name={resource.automatic ? 'check' : 'shield'} size={13} />{resource.automatic ? 'Автоподтверждение' : 'Согласует ответственный'}</span>{resource.initials && <span className="wp-small-avatar" title={resource.responsible}>{resource.initials}</span>}</div></div>
-    </article>)}</div>
-    {visible.length === 0 && <div className="wp-empty"><Icon name="search" size={30} /><h3>Ресурс не найден</h3><p>Попробуйте другое название, категорию или размещение.</p></div>}
+    <div className="wp-toolbar wp-resource-toolbar"><SearchField placeholder="Найти ресурс" value={query} onChange={setQuery} /><div className="wp-toolbar-right"><button type="button" className={`wp-button${showFilters ? ' wp-filter-active' : ''}`} data-wp-local aria-expanded={showFilters} aria-controls="resource-filters" onClick={() => setShowFilters(!showFilters)}><Icon name="filter" size={15} />Фильтры{filtersCount > 0 && <span className="wp-filter-count">{filtersCount}</span>}</button><span className="wp-view-switch"><button type="button" className={view === 'grid' ? 'wp-view-active' : ''} aria-pressed={view === 'grid'} aria-label="Карточки ресурсов" onClick={() => setView('grid')}><Icon name="grid" size={16} /></button><button type="button" className={view === 'list' ? 'wp-view-active' : ''} aria-pressed={view === 'list'} aria-label="Список ресурсов" onClick={() => setView('list')}><span className="wp-list-icon"><i /><i /><i /></span></button></span>{role === 'admin' && <button type="button" className="wp-button wp-button-brand wp-add-resource" data-wp-local onClick={() => setFormState({ open: true })}><Icon name="plus" size={16} />Добавить ресурс</button>}</div></div>
+    {showFilters && <div className="wp-resource-filters" id="resource-filters"><label>Группа<select value={groupId} onChange={event => setGroupId(event.target.value)}><option value="all">Все группы</option>{groups.map(group => <option key={group.id} value={String(group.id)}>{group.name}</option>)}</select></label><label>Подтверждение<select value={approval} onChange={event => setApproval(event.target.value as 'all' | 'auto' | 'manual')}><option value="all">Любое</option><option value="auto">Автоподтверждение</option><option value="manual">Согласует ответственный</option></select></label><label>Размещение<select value={location} onChange={event => setLocation(event.target.value)}><option value="all">Все места</option>{locations.map(place => <option key={place} value={place}>{place}</option>)}</select></label>{filtersCount > 0 && <button type="button" className="wp-button" data-wp-local onClick={() => { setGroupId('all'); setApproval('all'); setLocation('all'); }}>Сбросить</button>}</div>}
+    {actionError && <p className="booking-preview-notice" role="alert">{actionError}</p>}
+    <div className={`wp-resource-grid${view === 'list' ? ' wp-resources-list' : ''}`}>{visible.map(resource => {
+      const type = resourceTypes[resource.category];
+      const canEdit = role === 'admin' || resource.responsibleUsers.some(person => person.userId === user.id);
+      const activeException = resource.exceptions.find(ex => Date.parse(ex.endAt) > Date.now());
+      const roomName = resource.roomId ? roomMap.get(resource.roomId) : undefined;
+      return <article className={`wp-resource-card${activeException ? ' wp-resource-maintenance' : ''}`} key={resource.id}>
+        <div className="wp-resource-image">
+          {org && resource.media.length > 0 ? (
+            <button
+              type="button"
+              className="wp-resource-media-button"
+              aria-label={`Открыть фотографии ресурса «${resource.name}» (${resource.media.length})`}
+              onClick={() => setGalleryTargetId(resource.id)}
+            >
+              <ResourceMediaImage
+                organizationId={org.id}
+                resourceId={resource.id}
+                mediaId={resource.media[0].id}
+                alt={resource.name}
+                className="wp-resource-photo"
+                fallback={<ResourceArtwork kind={type.artwork} icon={type.icon} />}
+              />
+              {resource.media.length > 1 && <span className="wp-media-count">{resource.media.length} фото</span>}
+            </button>
+          ) : (
+            <ResourceArtwork kind={type.artwork} icon={type.icon} />
+          )}
+          <span className="wp-category-label">{type.label}</span>
+          {activeException && <span className="wp-maintenance-label"><span />{exceptionKindLabels[activeException.kind]}</span>}
+        </div>
+        <div className="wp-resource-body">
+          <h2>{resource.name}</h2>
+          <p className="wp-resource-description">{resource.description || resource.characteristic || 'Описание не указано'}</p>
+          {resource.description && resource.characteristic && <p className="wp-resource-description">{resource.characteristic}</p>}
+          {resource.groups.length > 0 && <div className="wp-resource-groups">{resource.groups.map(group => <span key={group.id}>{group.name}</span>)}</div>}
+          <p className="wp-resource-location"><Icon name="map-pin" size={13} /><span>{resource.category === 'specialist' && <small>Место оказания услуги</small>}{resource.location || 'Место не указано'}</span></p>
+          {resource.category === 'specialist' && resource.serviceMode ? <p className="wp-resource-placement"><Icon name={resource.serviceMode === 'remote' ? 'monitor' : 'users'} size={12} />{serviceModeLabels[resource.serviceMode]}</p> : resource.mobility && <p className="wp-resource-placement"><Icon name={resource.mobility === 'portable' ? 'arrow-up-right' : 'building'} size={12} /><span>{resource.mobility === 'portable' ? 'Можно переносить' : 'Стационарный ресурс'}{roomName && <> · {resource.mobility === 'portable' ? 'выдача' : 'размещение'}: {roomName}</>}</span></p>}
+          {resource.category !== 'specialist' && !resource.mobility && roomName && <p className="wp-resource-placement"><Icon name="building" size={12} /><span>Размещение: {roomName}</span></p>}
+          <div className="wp-resource-bottom">
+            <span className={resource.requiresApproval ? 'wp-manual-label' : 'wp-auto-label'}><Icon name={resource.requiresApproval ? 'shield' : 'check'} size={13} />{resource.requiresApproval ? 'Согласует ответственный' : 'Автоподтверждение'}</span>
+            {resource.responsibleUsers.length > 0 && <span className="wp-small-avatar" title={resource.responsibleUsers.map(u => u.name).join(', ')}>{initials(resource.responsibleUsers[0].name)}</span>}
+          </div>
+          {canEdit && <div className="wp-resource-bottom">
+            <button type="button" className="wp-button" data-wp-local onClick={() => setFormState({ open: true, resource })}>Изменить</button>
+            <button type="button" className="wp-button" data-wp-local onClick={() => setExceptionTargetId(resource.id)}>Исключения{resource.exceptions.length ? ` (${resource.exceptions.length})` : ''}</button>
+            {role === 'admin' && (confirmDeleteId === resource.id
+              ? <button type="button" className="wp-button wp-button-reject" data-wp-local disabled={busyId === resource.id} onClick={() => void removeResource(resource.id)}>Подтвердить</button>
+              : <button type="button" className="wp-button wp-button-reject" data-wp-local onClick={() => setConfirmDeleteId(resource.id)}>Удалить</button>)}
+          </div>}
+        </div>
+      </article>;
+    })}</div>
+    {visible.length === 0 && <div className="wp-empty"><Icon name="search" size={30} /><h3>{resources.length ? 'Ресурс не найден' : 'Ресурсов пока нет'}</h3><p>{resources.length ? 'Попробуйте другое название, категорию или фильтры.' : 'В этой организации ещё не добавлены ресурсы.'}</p></div>}
     <div className="wp-list-footer"><span>{query || category !== 'all' || filtersCount > 0 ? `Найдено ресурсов: ${visible.length}` : `Все ${resources.length} ресурсов организации`}</span></div>
+    {formState?.open && <ResourceFormDialog resource={formState.resource} onClose={() => setFormState(null)} />}
+    {exceptionTarget && <ResourceExceptionDialog resource={exceptionTarget} onClose={() => setExceptionTargetId(null)} />}
+    {org && galleryTarget && <ResourceGalleryDialog organizationId={org.id} resource={galleryTarget} onClose={() => setGalleryTargetId(null)} />}
   </div>;
 }
 
-const bookings = [
-  { title: 'Съёмка новой коллекции', number: 'БР-0128', day: '19', month: 'окт', date: 'Сегодня', time: '10:00–12:30', resources: ['Студия «Свет»', 'Камера Sony α7 IV', 'Никита Пчелинцев'], status: 'confirmed', author: 'Ксения Паздникова', initials: 'КП', own: true },
-  { title: 'Встреча с клиентом', number: 'БР-0136', day: '19', month: 'окт', date: 'Сегодня', time: '13:00–15:00', resources: ['Переговорная «Лес»', 'Проектор Epson'], status: 'confirmed', author: 'Ксения Паздникова', initials: 'КП', own: true },
-  { title: 'Предметная съёмка', number: 'БР-0129', day: '19', month: 'окт', date: 'Сегодня', time: '14:00–17:00', resources: ['Студия «Свет»', 'Никита Пчелинцев', 'Циклорама'], status: 'pending', author: 'Адум Джидда', initials: 'АД', own: false },
-  { title: 'Интервью с командой', number: 'БР-0130', day: '20', month: 'окт', date: 'Завтра', time: '11:00–12:30', resources: ['Переговорная «Лес»', 'Проектор Epson'], status: 'revision', author: 'Ксения Паздникова', initials: 'КП', own: true },
-  { title: 'Запись образовательного курса', number: 'БР-0131', day: '21', month: 'окт', date: 'Ср, 21 октября', time: '09:00–12:00', resources: ['Студия «Свет»', 'Никита Пчелинцев', 'Циклорама'], status: 'confirmed', author: 'Адум Джидда', initials: 'АД', own: false },
-  { title: 'Обсуждение осеннего спецпроекта', number: 'БР-0132', day: '22', month: 'окт', date: 'Чт, 22 октября', time: '15:00–16:00', resources: ['Переговорная «Лес»'], status: 'confirmed', author: 'Ксения Паздникова', initials: 'КП', own: true },
-  { title: 'Предметная съёмка', number: 'БР-0123', day: '16', month: 'окт', date: 'Пт, 16 октября', time: '13:00–15:00', resources: ['Студия «Свет»', 'Камера Sony α7 IV'], status: 'completed', author: 'Екатерина Бородина', initials: 'ЕБ', own: false },
-] as const;
-
-function BookingsPage({ role, onCancelBooking }: Pick<WorkspacePageProps, 'role' | 'onCancelBooking'>) {
-  const [tab, setTab] = useState('mine');
+function BookingsPage({ role, onCancelBooking, onEditBooking }: Pick<WorkspacePageProps, 'role' | 'onCancelBooking' | 'onEditBooking'>) {
+  const { org, user } = useWorkspace();
+  const bookingsQuery = useBookings();
+  const [tab, setTab] = useState<'mine' | 'all' | 'attention'>('mine');
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('all');
-  const ownBookings = bookings.filter(booking => booking.own);
-  const relatedBookings = role === 'responsible' ? bookings.filter(booking => booking.resources.some(resource => responsibleResourceNames.includes(resource))) : bookings;
-  const permittedBookings = role === 'employee' ? ownBookings : role === 'responsible' ? bookings.filter(booking => booking.own || relatedBookings.includes(booking)) : bookings;
+
+  if (bookingsQuery.isPending) return <div className="wp-page"><div className="empty-state" role="status">Загружаем бронирования…</div></div>;
+  if (bookingsQuery.isError) return <div className="wp-page"><div className="empty-state" role="alert"><p>{errorText(bookingsQuery.error)}</p><button type="button" className="wp-button" data-wp-local onClick={() => void bookingsQuery.refetch()}>Повторить</button></div></div>;
+
+  const zone = org?.timezone ?? 'UTC';
+  const allBookings = bookingsQuery.data ?? [];
+  const ownBookings = allBookings.filter(booking => booking.author.id === user.id || booking.assignedUserId === user.id);
+  const permittedBookings = role === 'employee' ? ownBookings : allBookings;
   const attentionBookings = permittedBookings.filter(booking => booking.status === 'pending' || booking.status === 'revision');
-  const tabs = [
+  const tabs: { id: 'mine' | 'all' | 'attention'; label: string; count: number }[] = [
     { id: 'mine', label: 'Мои бронирования', count: ownBookings.length },
-    ...(role !== 'employee' ? [{ id: 'all', label: role === 'responsible' ? 'По моим ресурсам' : 'Все бронирования', count: relatedBookings.length }] : []),
+    ...(role !== 'employee' ? [{ id: 'all' as const, label: 'Все бронирования', count: allBookings.length }] : []),
     { id: 'attention', label: 'Требуют внимания', count: attentionBookings.length },
   ];
-  const selected = tab === 'mine' || (tab === 'all' && role === 'employee') ? ownBookings : tab === 'attention' ? attentionBookings : relatedBookings;
-  const visible = selected.filter(booking => (status === 'all' || booking.status === status) && `${booking.title} ${booking.number} ${booking.resources.join(' ')}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const selected = tab === 'mine' || (tab === 'all' && role === 'employee') ? ownBookings : tab === 'attention' ? attentionBookings : allBookings;
+  const needle = query.trim().toLocaleLowerCase('ru');
+  const visible = selected.filter(booking => (status === 'all' || booking.status === status)
+    && `${booking.name} #${booking.id} ${booking.author.name} ${booking.resources.map(resource => resource.name).join(' ')}`.toLocaleLowerCase('ru').includes(needle));
+
   return <div className="wp-page">
     <div className="wp-tabs wp-tabs-border">{tabs.map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} className={tab === item.id ? 'wp-tab wp-tab-active' : 'wp-tab'} onClick={() => setTab(item.id)}>{item.label}<span>{item.count}</span></button>)}</div>
-    <div className="wp-toolbar"><SearchField placeholder="Название, номер или ресурс" value={query} onChange={setQuery} /><div className="wp-toolbar-right"><span className="wp-period"><Icon name="calendar" size={15} />Октябрь 2026</span><select className="wp-filter-select" aria-label="Статус бронирования" value={status} onChange={event => setStatus(event.target.value)}><option value="all">Все статусы</option><option value="confirmed">Подтверждено</option><option value="pending">На согласовании</option><option value="revision">На исправлении</option><option value="completed">Завершено</option></select></div></div>
-    <div className="wp-booking-list"><div className="wp-booking-table-heading"><span>Бронирование и ресурсы</span><span>Дата и время</span><span>Автор</span><span>Статус</span><span /></div>{visible.map(booking => <article className={`wp-booking-row${booking.status === 'completed' ? ' wp-booking-completed' : ''}`} key={booking.number}><div className="wp-booking-main"><div className="wp-booking-date"><strong>{booking.day}</strong><span>{booking.month}</span></div><div className="wp-booking-info"><div className="wp-title-with-id"><h2>{booking.title}</h2><span>{booking.number}</span></div><div className="wp-resource-tags">{booking.resources.map(resource => <span key={resource}>{resource}</span>)}</div></div></div><div className="wp-booking-time"><strong>{booking.date}</strong><span>{booking.time}</span><small>UTC+7</small></div><div className="wp-booking-author"><span className={`wp-small-avatar wp-avatar-${booking.initials === 'КП' ? 'green' : booking.initials === 'ЕБ' ? 'purple' : 'sand'}`}>{booking.initials}</span><span>{booking.author}{booking.own && <small>Вы</small>}</span></div><div className="wp-booking-status"><StatusBadge status={booking.status} /></div><div className="wp-booking-actions">{booking.status !== 'completed' && (booking.own || role === 'admin') && <button type="button" className="wp-cancel-booking" data-wp-local aria-label={`Отменить бронирование «${booking.title}»`} onClick={() => onCancelBooking({ id: booking.number, title: booking.title, date: `${booking.day} октября 2026`, time: booking.time, resources: [...booking.resources], own: booking.own, status: booking.status })}>Отменить</button>}</div></article>)}</div>
-    {visible.length === 0 && <div className="wp-empty"><Icon name="calendar" size={30} /><h3>Бронирования не найдены</h3><p>Попробуйте изменить поисковый запрос.</p></div>}
-    <div className="wp-list-footer"><span>Показано {visible.length} из {selected.length} бронирований</span><span>Октябрь 2026 · Asia/Barnaul, UTC+7</span></div>
+    <div className="wp-toolbar"><SearchField placeholder="Название, номер или ресурс" value={query} onChange={setQuery} /><div className="wp-toolbar-right"><span className="wp-period"><Icon name="clock" size={15} />{zone}</span><select className="wp-filter-select" aria-label="Статус бронирования" value={status} onChange={event => setStatus(event.target.value)}><option value="all">Все статусы</option><option value="confirmed">Подтверждено</option><option value="pending">На согласовании</option><option value="revision">Требует исправления</option><option value="cancelled">Отменено</option><option value="completed">Завершено</option></select></div></div>
+    <div className="wp-booking-list"><div className="wp-booking-table-heading"><span>Бронирование и ресурсы</span><span>Дата и время</span><span>Автор</span><span>Статус</span><span /></div>{visible.map(booking => {
+      const own = booking.author.id === user.id;
+      const sameDay = localDay(booking.startAt, zone) === localDay(booking.endAt, zone);
+      const dayNumber = displayDate(booking.startAt, zone, { day: 'numeric' });
+      const monthLabel = displayDate(booking.startAt, zone, { month: 'short' }).replace(/\.$/, '');
+      const dateLabel = displayDate(booking.startAt, zone, { weekday: 'short', day: 'numeric', month: 'long' });
+      const timeLabel = `${localTime(booking.startAt, zone)}–${sameDay ? '' : displayDate(booking.endAt, zone, { day: 'numeric', month: 'short' }) + ' '}${localTime(booking.endAt, zone)}`;
+      return <article className={`wp-booking-row${booking.status === 'completed' || booking.status === 'cancelled' ? ' wp-booking-completed' : ''}`} key={booking.id}>
+        <div className="wp-booking-main"><div className="wp-booking-date"><strong>{dayNumber}</strong><span>{monthLabel}</span></div><div className="wp-booking-info"><div className="wp-title-with-id"><h2>{booking.name}</h2><span>#{booking.id}</span>{booking.targetBookingId && <span>Изменение #{booking.targetBookingId}</span>}{booking.activeEditId && <span>Черновик #{booking.activeEditId}</span>}</div><div className="wp-resource-tags">{booking.resources.map(resource => <span key={resource.id}>{resource.name}{resource.approvalStatus === 'rejected' ? ' (отказ)' : ''}</span>)}</div>{booking.cancellationReason && <p className="wp-resource-description">Причина отмены: {booking.cancellationReason}</p>}</div></div>
+        <div className="wp-booking-time"><strong>{dateLabel}</strong><span>{timeLabel}</span><small>{zone}</small></div>
+        <div className="wp-booking-author"><span className={`wp-small-avatar ${own ? 'wp-avatar-green' : 'wp-avatar-sand'}`}>{initials(booking.author.name)}</span><span>{booking.author.name}{own && <small>Вы</small>}</span></div>
+        <div className="wp-booking-status"><StatusBadge status={booking.status} /></div>
+        <div className="wp-booking-actions" style={{ gap: 6 }}>{booking.canEdit && onEditBooking && <button type="button" className="wp-button" data-wp-local aria-label={`Изменить бронирование «${booking.name}»`} onClick={() => onEditBooking(booking)}>{booking.status === 'revision' ? 'Исправить' : 'Изменить'}</button>}{booking.canCancel && <button type="button" className="wp-cancel-booking" data-wp-local aria-label={`Отменить бронирование «${booking.name}»`} onClick={() => onCancelBooking(booking)}>Отменить</button>}</div>
+      </article>;
+    })}</div>
+    {visible.length === 0 && <div className="wp-empty"><Icon name="calendar" size={30} /><h3>Бронирования не найдены</h3><p>{selected.length ? 'Попробуйте изменить поисковый запрос или фильтр.' : 'В этом списке пока нет бронирований.'}</p></div>}
+    <div className="wp-list-footer"><span>Показано {visible.length} из {selected.length} бронирований</span><span>{org ? `${org.name} · ${zone}` : zone}</span></div>
   </div>;
 }
 
 function ApprovalsPage({ role }: Pick<WorkspacePageProps, 'role'>) {
-  const [tab, setTab] = useState('waiting');
-  const isResponsible = role === 'responsible';
+  const { org } = useWorkspace();
+  const cache = useQueryClient();
+  const approvalsQuery = useApprovals();
+  const resourcesQuery = useResources();
+  const [tab, setTab] = useState<'waiting' | 'revision' | 'history'>('waiting');
+  const [comments, setComments] = useState<Record<string, string>>({});
+  const [busyKey, setBusyKey] = useState('');
+  const [notice, setNotice] = useState('');
+
+  if (approvalsQuery.isPending) return <div className="wp-page"><div className="empty-state" role="status">Загружаем очередь согласования…</div></div>;
+  if (approvalsQuery.isError) return <div className="wp-page"><div className="empty-state" role="alert"><p>{errorText(approvalsQuery.error)}</p><button type="button" className="wp-button" data-wp-local onClick={() => void approvalsQuery.refetch()}>Повторить</button></div></div>;
+
+  const zone = org?.timezone ?? 'UTC';
+  const data = approvalsQuery.data;
+  const responsibleSet = new Set(data.responsibleResourceIds);
+  const responsibleNames = (resourcesQuery.data ?? [])
+    .filter(r => responsibleSet.has(r.id))
+    .map(r => r.name);
+  const waiting = data.pendingBookings.filter(b => b.status === 'pending');
+  const revision = data.pendingBookings.filter(b => b.status === 'revision');
+  const isResponsibleOnly = role === 'responsible';
+
+  async function decide(bookingId: number, resourceId: number, decision: 'APPROVED' | 'REJECTED') {
+    if (!org || busyKey) return;
+    const key = `${bookingId}-${resourceId}`;
+    setBusyKey(key);
+    setNotice('');
+    try {
+      const comment = (comments[key] ?? '').trim();
+      await api.post(`/organizations/${org.id}/bookings/${bookingId}/resources/${resourceId}/decision`, {
+        decision,
+        ...(comment ? { comment } : {}),
+      });
+      await cache.invalidateQueries({ queryKey: ['approvals', org.id] });
+      await cache.invalidateQueries({ queryKey: ['bookings', org.id] });
+      await cache.invalidateQueries({ queryKey: ['notifications', org.id] });
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusyKey('');
+    }
+  }
+
   return <div className="wp-page">
-    {isResponsible && <p className="wp-role-context"><Icon name="shield" size={15} />Вы согласуете только закреплённые ресурсы: {responsibleResourceNames.join(', ')}.</p>}
-    <div className="wp-tabs wp-tabs-border">{[{ id: 'waiting', label: 'Ожидают решения', count: isResponsible ? 2 : 3 }, { id: 'revision', label: 'На исправлении', count: isResponsible ? 0 : 1 }, { id: 'history', label: 'История решений', count: null }].map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} onClick={() => setTab(item.id)} className={tab === item.id ? 'wp-tab wp-tab-active' : 'wp-tab'}>{item.label}{item.count !== null && <span>{item.count}</span>}</button>)}</div>
-    {tab === 'waiting' && <><div className="wp-info-bar"><span className="wp-info-bar-icon"><Icon name="clock" size={18} /></span><div><strong>Время ресурсов уже зарезервировано</strong><p>У каждой заявки свой срок согласования. Примите решение до его окончания.</p></div><span className="wp-info-bar-count">{isResponsible ? '2 заявки' : '3 заявки'}</span></div><div className="wp-approval-grid"><ApprovalCard /><article className="wp-panel wp-approval-secondary"><div className="wp-panel-topline"><span className="wp-eyebrow">БР-0134</span><StatusBadge status="pending" /></div><h2>Портреты для сайта</h2><div className="wp-request-author"><span className="wp-small-avatar wp-avatar-sand">АД</span><span>Адум Джидда<small>Сегодня, в 09:15</small></span></div><div className="wp-request-interval"><Icon name="calendar" size={16} /><span>22 октября, четверг<strong>10:00–12:00 <small>UTC+7</small></strong></span></div><div className="wp-approval-resource"><span className="wp-resource-icon wp-resource-icon-sand"><Icon name="camera" size={19} /></span><span><strong>Камера Sony α7 IV</strong><small>Ожидает вашего решения</small></span><span className="wp-decision-dot" /></div><div className="wp-approval-resource"><span className="wp-resource-icon"><Icon name="building" size={19} /></span><span><strong>Студия «Свет»</strong><small>Екатерина Бородина · сегодня, 09:28</small></span><Icon name="check" className="wp-green-icon" size={17} /></div><div className="wp-approval-note"><Icon name="clock" size={14} /><span>На решение осталось <strong>22 ч 15 мин</strong></span></div><div className="wp-approval-actions"><button type="button" className="wp-button wp-button-reject"><Icon name="x" size={15} />Отклонить</button><button type="button" className="wp-button wp-button-brand"><Icon name="check" size={15} />Согласовать</button></div></article></div>{!isResponsible && <div className="wp-compact-request"><span className="wp-resource-icon wp-resource-icon-purple"><Icon name="users" size={22} /></span><div><h3>Съёмка осеннего спецпроекта <span>БР-0135</span></h3><p>23 октября · 14:00–17:00 · Никита Пчелинцев, фотограф</p></div><span className="wp-compact-deadline"><Icon name="clock" size={14} />Ещё 23 часа</span></div>}</>}
-    {tab === 'revision' && (isResponsible ? <div className="wp-empty"><Icon name="check" size={30} /><h3>Нет заявок на исправлении</h3><p>Здесь появятся заявки по закреплённым за вами ресурсам.</p></div> : <RevisionCard />)}
-    {tab === 'history' && <div className="wp-panel wp-history-panel"><h2>Последние решения</h2><p className="wp-section-description">Решения сохраняются отдельно для каждого ресурса и интервала.</p>{[{ title: 'Съёмка новой коллекции', resource: 'Студия «Свет»', person: 'Екатерина Бородина', time: 'Сегодня, 08:42', approved: true }, { title: 'Интервью с командой', resource: 'Проектор Epson', person: 'Вячеслав Черданцев', time: 'Сегодня, 08:31', approved: false }, { title: 'Запись образовательного курса', resource: 'Циклорама', person: 'Автоподтверждение', time: '18 октября, 16:20', approved: true }].filter(item => !isResponsible || responsibleResourceNames.includes(item.resource)).map(item => <div className="wp-history-row" key={item.title}><span className={`wp-history-symbol${item.approved ? '' : ' wp-history-symbol-red'}`}><Icon name={item.approved ? 'check' : 'x'} size={16} /></span><div><h3>{item.title}</h3><p>{item.resource} · {item.person}</p></div><span className={item.approved ? 'wp-green-text' : 'wp-red-text'}>{item.approved ? 'Согласовано' : 'Отказ по ресурсу'}</span><small>{item.time}</small></div>)}</div>}
+    {isResponsibleOnly && responsibleNames.length > 0 && <p className="wp-role-context"><Icon name="shield" size={15} />Вы согласуете закреплённые ресурсы: {responsibleNames.join(', ')}.</p>}
+    <div className="wp-tabs wp-tabs-border">
+      <button type="button" aria-pressed={tab === 'waiting'} onClick={() => setTab('waiting')} className={tab === 'waiting' ? 'wp-tab wp-tab-active' : 'wp-tab'}>Ожидают решения<span>{waiting.length}</span></button>
+      <button type="button" aria-pressed={tab === 'revision'} onClick={() => setTab('revision')} className={tab === 'revision' ? 'wp-tab wp-tab-active' : 'wp-tab'}>На исправлении<span>{revision.length}</span></button>
+      <button type="button" aria-pressed={tab === 'history'} onClick={() => setTab('history')} className={tab === 'history' ? 'wp-tab wp-tab-active' : 'wp-tab'}>История решений</button>
+    </div>
+
+    {notice && <p className="booking-preview-notice" role="alert">{notice}</p>}
+
+    {tab === 'waiting' && <>
+      <div className="wp-info-bar"><span className="wp-info-bar-icon"><Icon name="clock" size={18} /></span><div><strong>Время ресурсов уже зарезервировано</strong><p>Решение принимается отдельно по каждому ресурсу с ручным подтверждением до истечения срока.</p></div><span className="wp-info-bar-count">{waiting.length} заявок</span></div>
+      {!waiting.length && <div className="wp-empty"><Icon name="check" size={30} /><h3>Нет заявок на согласовании</h3><p>Новые заявки с ручным подтверждением появятся здесь.</p></div>}
+      <div className="wp-approval-grid">{waiting.map(booking => {
+        const sameDay = localDay(booking.startAt, zone) === localDay(booking.endAt, zone);
+        const approvedCount = booking.resources.filter(r => r.approvalStatus === 'approved').length;
+        return <article className="wp-panel wp-approval-primary" key={booking.id}>
+          <div className="wp-panel-topline"><span className="wp-eyebrow">#{booking.id}{booking.targetBookingId ? ` · Изменение брони #${booking.targetBookingId}` : ''}</span><StatusBadge status={booking.status} /></div>
+          <h2>{booking.name}</h2>
+          {booking.description && <p className="wp-section-description">{booking.description}</p>}
+          <div className="wp-request-author">
+            <span className="wp-small-avatar wp-avatar-sand">{initials(booking.author.name)}</span>
+            <span>{booking.author.name}<small>Автор заявки</small></span>
+            {booking.approvalDeadlineAt && <span className="wp-deadline-pill"><Icon name="clock" size={13} />До {displayDate(booking.approvalDeadlineAt, zone, { day: 'numeric', month: 'short' })}, {localTime(booking.approvalDeadlineAt, zone)}</span>}
+          </div>
+          <div className="wp-request-interval"><Icon name="calendar" size={17} /><span>{displayDate(booking.startAt, zone)}<strong>{localTime(booking.startAt, zone)}–{sameDay ? '' : displayDate(booking.endAt, zone, { day: 'numeric', month: 'short' }) + ' '}{localTime(booking.endAt, zone)} <small>{zone}</small></strong></span></div>
+          <div className="wp-subsection-label"><span>Ресурсы в заявке</span><span>{approvedCount} из {booking.resources.length} согласовано</span></div>
+          {booking.resources.map(res => {
+            const key = `${booking.id}-${res.id}`;
+            const canDecide = res.approvalStatus === 'pending' && (role === 'admin' || responsibleSet.has(res.id));
+            return <div key={res.id} style={{ borderBottom: '1px solid var(--line)', paddingBottom: 10 }}>
+              <div className={`wp-approval-resource${res.approvalStatus === 'pending' ? ' wp-approval-resource-pending' : ''}`} style={{ borderBottom: 0 }}>
+                <span className="wp-resource-icon"><Icon name="layers" size={19} /></span>
+                <span><strong>{res.name}</strong><small>{res.approvalStatus === 'approved' ? (res.isAutomatic ? 'Подтверждено автоматически' : `Согласовал: ${res.decidedBy?.name ?? 'Администратор'}`) : canDecide ? 'Ожидает вашего решения' : 'Ожидает решения ответственного'}</small></span>
+                {res.approvalStatus === 'approved' ? <span className="wp-decision-check"><Icon name="check" size={13} /></span> : <span className="wp-decision-dot" />}
+              </div>
+              {canDecide && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
+                <input className="wp-filter-select" style={{ flex: 1, minWidth: 160 }} placeholder="Комментарий (при отказе)" value={comments[key] ?? ''} onChange={e => setComments(prev => ({ ...prev, [key]: e.target.value }))} />
+                <button type="button" className="wp-button wp-button-reject" data-wp-local disabled={busyKey === key} onClick={() => void decide(booking.id, res.id, 'REJECTED')}><Icon name="x" size={15} />Отклонить</button>
+                <button type="button" className="wp-button wp-button-brand" data-wp-local disabled={busyKey === key} onClick={() => void decide(booking.id, res.id, 'APPROVED')}><Icon name="check" size={15} />Согласовать</button>
+              </div>}
+            </div>;
+          })}
+        </article>;
+      })}</div>
+    </>}
+
+    {tab === 'revision' && <>
+      {!revision.length && <div className="wp-empty"><Icon name="check" size={30} /><h3>Нет заявок на исправлении</h3><p>Заявки с отказом по одному из ресурсов появятся здесь.</p></div>}
+      <div className="wp-approval-grid">{revision.map(booking => <article className="wp-panel wp-revision-card" key={booking.id}>
+        <div className="wp-panel-topline"><span className="wp-eyebrow">#{booking.id}</span><StatusBadge status="revision" /></div>
+        <h2>{booking.name}</h2>
+        <div className="wp-request-author"><span className="wp-small-avatar wp-avatar-green">{initials(booking.author.name)}</span><span>{booking.author.name}<small>Автор заявки</small></span></div>
+        <div className="wp-request-interval"><Icon name="calendar" size={17} /><span>{displayDate(booking.startAt, zone)}<strong>{localTime(booking.startAt, zone)}–{localTime(booking.endAt, zone)} <small>{zone}</small></strong></span></div>
+        {booking.resources.map(res => <div key={res.id} className={`wp-approval-resource${res.approvalStatus === 'rejected' ? ' wp-approval-resource-rejected' : ''}`}>
+          <span className={`wp-resource-icon${res.approvalStatus === 'rejected' ? ' wp-resource-icon-red' : ''}`}><Icon name="layers" size={19} /></span>
+          <span><strong>{res.name}</strong><small>{res.approvalStatus === 'rejected' ? `${res.decidedBy?.name ?? 'Ответственный'}${res.decisionComment ? ` · ${res.decisionComment}` : ''}` : res.approvalStatus === 'approved' ? 'Согласование и удержание сохранены' : 'Ожидает решения'}</small></span>
+          {res.approvalStatus === 'rejected' ? <span className="wp-red-text">Отказ</span> : res.approvalStatus === 'approved' ? <span className="wp-decision-check"><Icon name="check" size={13} /></span> : <span className="wp-decision-dot" />}
+        </div>)}
+        {booking.revisionDeadlineAt && <div className="wp-info-bar wp-info-bar-amber"><Icon name="clock" size={19} /><div><strong>Исправить до {displayDate(booking.revisionDeadlineAt, zone, { day: 'numeric', month: 'long' })}, {localTime(booking.revisionDeadlineAt, zone)}</strong><p>Автор может заменить или удалить отклонённый ресурс. Одобрения остальных ресурсов сохраняются.</p></div></div>}
+      </article>)}</div>
+    </>}
+
+    {tab === 'history' && <div className="wp-panel wp-history-panel">
+      <h2>Последние решения</h2>
+      <p className="wp-section-description">Решения сохраняются отдельно для каждого ресурса, версии и интервала.</p>
+      {!data.history.length && <p style={{ marginTop: 16 }}>История решений пока пуста.</p>}
+      {data.history.map(item => <div className="wp-history-row" key={item.id}>
+        <span className={`wp-history-symbol${item.decision === 'approved' ? '' : ' wp-history-symbol-red'}`}><Icon name={item.decision === 'approved' ? 'check' : 'x'} size={16} /></span>
+        <div><h3>#{item.bookingId} · {item.bookingName} (v{item.version})</h3><p>{item.resourceName} · {item.isAutomatic ? 'Автоподтверждение' : (item.actor?.name ?? 'Система')}{item.comment ? ` · ${item.comment}` : ''}</p></div>
+        <span className={item.decision === 'approved' ? 'wp-green-text' : 'wp-red-text'}>{item.decision === 'approved' ? 'Согласовано' : 'Отказ по ресурсу'}</span>
+        <small>{displayDate(item.createdAt, zone, { day: 'numeric', month: 'short' })} {localTime(item.createdAt, zone)}</small>
+      </div>)}
+    </div>}
   </div>;
 }
 
-function ApprovalCard() {
-  return <article className="wp-panel wp-approval-primary"><div className="wp-panel-topline"><span className="wp-eyebrow">БР-0129</span><StatusBadge status="pending" /></div><h2>Предметная съёмка</h2><p className="wp-section-description">Съёмка объектов для каталога и социальных сетей.</p><div className="wp-request-author"><span className="wp-small-avatar wp-avatar-sand">АД</span><span>Адум Джидда<small>Сегодня, в 08:45</small></span><span className="wp-deadline-pill"><Icon name="clock" size={13} />Осталось 4 ч 20 мин</span></div><div className="wp-request-interval"><Icon name="calendar" size={17} /><span>Сегодня, 19 октября<strong>14:00–17:00 <small>UTC+7 · общий интервал для всех ресурсов</small></strong></span></div><div className="wp-subsection-label"><span>Ресурсы в заявке</span><span>1 из 3 согласован</span></div><div className="wp-approval-resource wp-approval-resource-pending"><span className="wp-resource-icon wp-resource-icon-purple"><Icon name="monitor" size={20} /></span><span><strong>Студия «Свет»</strong><small>Вы можете принять решение</small></span><span className="wp-pending-text">Ожидает решения</span></div><div className="wp-approval-resource"><span className="wp-resource-icon wp-resource-icon-purple"><Icon name="user" size={20} /></span><span><strong>Никита Пчелинцев</strong><small>Ожидается решение специалиста</small></span><span className="wp-decision-dot" /></div><div className="wp-approval-resource"><span className="wp-resource-icon"><Icon name="layers" size={20} /></span><span><strong>Циклорама</strong><small>Подтверждено автоматически · 08:45</small></span><span className="wp-decision-check"><Icon name="check" size={13} /></span></div><div className="wp-approval-note"><Icon name="shield" size={15} /><span>Заявка подтвердится после согласования всех ресурсов.</span></div><div className="wp-approval-actions"><button type="button" className="wp-button wp-button-reject"><Icon name="x" size={15} />Отклонить ресурс</button><button type="button" className="wp-button wp-button-brand"><Icon name="check" size={15} />Согласовать ресурс</button></div></article>;
-}
-
-function RevisionCard() {
-  return <article className="wp-panel wp-revision-card"><div className="wp-panel-topline"><span className="wp-eyebrow">БР-0130</span><StatusBadge status="revision" /></div><h2>Интервью с командой</h2><div className="wp-request-author"><span className="wp-small-avatar wp-avatar-green">КП</span><span>Ксения Паздникова<small>Автор заявки</small></span></div><div className="wp-request-interval"><Icon name="calendar" size={17} /><span>Завтра, 20 октября<strong>11:00–12:30 <small>UTC+7</small></strong></span></div><div className="wp-approval-resource"><span className="wp-resource-icon"><Icon name="building" size={20} /></span><span><strong>Переговорная «Лес»</strong><small>Согласование и удержание сохранены</small></span><span className="wp-decision-check"><Icon name="check" size={13} /></span></div><div className="wp-approval-resource wp-approval-resource-rejected"><span className="wp-resource-icon wp-resource-icon-red"><Icon name="monitor" size={20} /></span><span><strong>Проектор Epson</strong><small>Вячеслав Черданцев · сегодня, 08:31</small></span><span className="wp-red-text">Отказ</span></div><div className="wp-rejection-comment"><strong>Комментарий ответственного</strong><p>Проектор недоступен в выбранное время. Пожалуйста, удалите его из заявки или выберите другой интервал.</p></div><div className="wp-info-bar wp-info-bar-amber"><Icon name="clock" size={19} /><div><strong>Исправить до 20 октября, 08:31</strong><p>Автор может заменить или удалить отклонённый ресурс. Одобрения остальных ресурсов сохраняются.</p></div></div></article>;
-}
-
-const members = [
-  { name: 'Ксения Паздникова', email: 'kseniya@sreda.example', initials: 'КП', role: 'Администратор', tone: 'green', resources: 'Все ресурсы', joined: '2 сентября 2026', own: true },
-  { name: 'Екатерина Бородина', email: 'ekaterina@sreda.example', initials: 'ЕБ', role: 'Владелец', tone: 'purple', resources: 'Студия «Свет», Камера Sony α7 IV', joined: '3 сентября 2026', own: false },
-  { name: 'Вячеслав Черданцев', email: 'vyacheslav@sreda.example', initials: 'ВЧ', role: 'Сотрудник', tone: 'sand', resources: 'Проектор Epson, Вячеслав Черданцев', joined: '3 сентября 2026', own: false },
-  { name: 'Никита Пчелинцев', email: 'nikita@sreda.example', initials: 'НП', role: 'Сотрудник', tone: 'rose', resources: 'Фотограф Никита Пчелинцев', joined: '5 сентября 2026', own: false },
-  { name: 'Адум Джидда', email: 'adum@sreda.example', initials: 'АД', role: 'Сотрудник', tone: 'sand', resources: '—', joined: '12 сентября 2026', own: false },
-];
-
 function TeamPage() {
-  const [tab, setTab] = useState('members');
+  const { org, user } = useWorkspace();
+  const isManager = org?.role === 'OWNER' || org?.role === 'ADMIN';
+  const cache = useQueryClient();
+  const membersQuery = useMembers();
+  const requestsQuery = useJoinRequests(isManager);
+  const resourcesQuery = useResources();
+  const [tab, setTab] = useState<'members' | 'invites' | 'requests'>('members');
   const [query, setQuery] = useState('');
-  const [memberRole, setMemberRole] = useState('all');
-  const visibleMembers = members.filter(member => (memberRole === 'all' || member.role === memberRole) && `${member.name} ${member.email}`.toLowerCase().includes(query.trim().toLowerCase()));
-  return <div className="wp-page"><div className="wp-tabs wp-tabs-border">{[{ id: 'members', label: 'Участники', count: members.length }, { id: 'invites', label: 'Приглашения', count: 2 }, { id: 'requests', label: 'Заявки на вступление', count: 1 }].map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} className={tab === item.id ? 'wp-tab wp-tab-active' : 'wp-tab'} onClick={() => setTab(item.id)}>{item.label}<span>{item.count}</span></button>)}</div>
-    {tab === 'members' && <><div className="wp-toolbar"><SearchField placeholder="Имя или почта участника" value={query} onChange={setQuery} /><select className="wp-filter-select" aria-label="Роль участника" value={memberRole} onChange={event => setMemberRole(event.target.value)}><option value="all">Все роли</option><option value="Владелец">Владелец</option><option value="Администратор">Администратор</option><option value="Сотрудник">Сотрудник</option></select></div><div className="wp-member-table"><div className="wp-member-heading"><span>Участник</span><span>Роль</span><span>Ответственный за ресурсы</span><span>В команде с</span></div>{visibleMembers.map(member => <div className="wp-member-row" key={member.email}><div className="wp-member-person"><span className={`wp-member-avatar wp-avatar-${member.tone}`}>{member.initials}</span><span><strong>{member.name}{member.own && <small>Вы</small>}</strong><span>{member.email}</span></span></div><span><span className={`wp-role-badge${member.role === 'Владелец' ? ' wp-role-owner' : member.role === 'Администратор' ? ' wp-role-admin' : ''}`}>{member.role}</span></span><div className="wp-member-responsibility">{member.resources !== '—' && <Icon name="shield" size={14} />}<span>{member.resources}</span></div><span className="wp-member-joined">{member.joined}</span></div>)}{visibleMembers.length === 0 && <div className="wp-empty"><Icon name="search" size={26} /><h3>Участники не найдены</h3><p>Измените имя, адрес почты или роль.</p></div>}</div><div className="wp-list-footer"><span>Показано {visibleMembers.length} из {members.length} участников</span><span className="wp-footer-note"><Icon name="shield" size={14} />Ответственные согласуют заявки по закреплённым ресурсам</span></div></>}
-    {tab === 'invites' && <><div className="wp-info-bar"><Icon name="mail" size={20} /><div><strong>Приглашения действуют 7 дней</strong><p>Каждое приглашение персональное и доступно только для указанного адреса почты.</p></div></div><div className="wp-panel wp-invitation-panel">{[{ email: 'ekaterina@sreda.example', name: 'Екатерина Бородина', date: 'До 23 октября' }, { email: 'vyacheslav@sreda.example', name: 'Вячеслав Черданцев', date: 'До 25 октября' }].map(invite => <div className="wp-invite-row" key={invite.email}><span className="wp-invite-icon"><Icon name="mail" size={20} /></span><div><h3>{invite.name}</h3><p>{invite.email}</p></div><span className="wp-role-badge">Сотрудник</span><span className="wp-invite-expiration">{invite.date}</span><button type="button" className="wp-button">Отозвать</button></div>)}</div></>}
-    {tab === 'requests' && <div className="wp-panel wp-join-request"><span className="wp-member-avatar wp-avatar-rose">АД</span><div><h2>Адум Джидда</h2><p>adum@sreda.example</p><span className="wp-section-description">Заявка на вступление · сегодня, 09:12</span></div><div className="wp-join-actions"><button type="button" className="wp-button">Отклонить</button><button type="button" className="wp-button wp-button-brand"><Icon name="check" size={15} />Принять в команду</button></div></div>}
+  const [memberRole, setMemberRole] = useState<'all' | Member['role']>('all');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteToken, setInviteToken] = useState('');
+  const [removing, setRemoving] = useState<Member | null>(null);
+  const [transferToUserId, setTransferToUserId] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  if (membersQuery.isPending) return <div className="wp-page"><div className="empty-state" role="status">Загружаем участников…</div></div>;
+  if (membersQuery.isError) return <div className="wp-page"><div className="empty-state" role="alert"><p>{errorText(membersQuery.error)}</p><button type="button" className="wp-button" data-wp-local onClick={() => void membersQuery.refetch()}>Повторить</button></div></div>;
+
+  const zone = org?.timezone ?? 'UTC';
+  const members = membersQuery.data ?? [];
+  const requests = requestsQuery.data ?? [];
+  const resources = resourcesQuery.data ?? [];
+  const needle = query.trim().toLocaleLowerCase('ru');
+  const visibleMembers = members.filter(member => (memberRole === 'all' || member.role === memberRole)
+    && `${member.name} ${member.email}`.toLocaleLowerCase('ru').includes(needle));
+  const managersForTransfer = removing
+    ? members.filter(m => (m.role === 'OWNER' || m.role === 'ADMIN') && m.userId !== removing.userId)
+    : [];
+
+  async function updateRole(memberId: string, nextRole: 'ADMIN' | 'EMPLOYEE') {
+    if (!org || busy) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await api.patch(`/organizations/${org.id}/members/${memberId}`, { role: nextRole });
+      await cache.invalidateQueries({ queryKey: ['members', org.id] });
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function excludeMember(member: Member, recipient?: string) {
+    if (!org || busy) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await api.delete(`/organizations/${org.id}/members/${member.userId}`, {
+        params: recipient ? { transferToUserId: recipient } : undefined,
+      });
+      await cache.invalidateQueries({ queryKey: ['members', org.id] });
+      await cache.invalidateQueries({ queryKey: ['resources', org.id] });
+      await cache.invalidateQueries({ queryKey: ['bookings', org.id] });
+      await cache.invalidateQueries({ queryKey: ['approvals', org.id] });
+      await cache.invalidateQueries({ queryKey: ['notifications', org.id] });
+      setRemoving(null);
+      setTransferToUserId('');
+    } catch (err) {
+      setNotice(errorText(err));
+      setRemoving(member);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function decideRequest(requestId: string, decision: 'APPROVED' | 'REJECTED') {
+    if (!org || busy) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      await api.post(`/organizations/${org.id}/join-requests/${requestId}/decision`, { decision });
+      await cache.invalidateQueries({ queryKey: ['join-requests', org.id] });
+      await cache.invalidateQueries({ queryKey: ['members', org.id] });
+      await cache.invalidateQueries({ queryKey: ['notifications', org.id] });
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendInvite(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!org || busy) return;
+    setBusy(true);
+    setNotice('');
+    setInviteToken('');
+    try {
+      const { data } = await api.post<{ token: string }>(`/organizations/${org.id}/invitations`, { email: inviteEmail.trim() });
+      setInviteToken(data.token);
+      setInviteEmail('');
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="wp-page">
+    <div className="wp-tabs wp-tabs-border">
+      <button type="button" aria-pressed={tab === 'members'} className={tab === 'members' ? 'wp-tab wp-tab-active' : 'wp-tab'} onClick={() => setTab('members')}>Участники<span>{members.length}</span></button>
+      {isManager && <button type="button" aria-pressed={tab === 'invites'} className={tab === 'invites' ? 'wp-tab wp-tab-active' : 'wp-tab'} onClick={() => setTab('invites')}>Приглашения</button>}
+      {isManager && <button type="button" aria-pressed={tab === 'requests'} className={tab === 'requests' ? 'wp-tab wp-tab-active' : 'wp-tab'} onClick={() => setTab('requests')}>Заявки на вступление<span>{requests.length}</span></button>}
+    </div>
+
+    {notice && <p className="booking-preview-notice" role="alert">{notice}</p>}
+
+    {tab === 'members' && <>
+      <div className="wp-toolbar"><SearchField placeholder="Имя или почта участника" value={query} onChange={setQuery} /><select className="wp-filter-select" aria-label="Роль участника" value={memberRole} onChange={event => setMemberRole(event.target.value as 'all' | Member['role'])}><option value="all">Все роли</option><option value="OWNER">Владелец</option><option value="ADMIN">Администратор</option><option value="EMPLOYEE">Сотрудник</option></select></div>
+      {removing && <div className="wp-panel wp-settings-panel" role="region" aria-label="Исключение участника">
+        <h2>Исключить {removing.name}?</h2>
+        <p className="wp-section-description">Подтверждённые будущие брони перейдут выбранному руководителю, а несогласованные заявки будут отменены.</p>
+        {managersForTransfer.length > 1 && <label className="wp-field" style={{ marginTop: 12 }}>Получатель броней (при наличии подтверждённых)
+          <select value={transferToUserId} onChange={event => setTransferToUserId(event.target.value)}>
+            <option value="">Выберите администратора или владельца</option>
+            {managersForTransfer.map(manager => <option key={manager.userId} value={manager.userId}>{manager.name} ({orgRoles[manager.role]})</option>)}
+          </select>
+        </label>}
+        <div className="wp-approval-actions">
+          <button type="button" className="wp-button" data-wp-local disabled={busy} onClick={() => { setRemoving(null); setTransferToUserId(''); }}>Отмена</button>
+          <button type="button" className="wp-button wp-button-reject" data-wp-local disabled={busy} onClick={() => void excludeMember(removing, transferToUserId || undefined)}>Подтвердить исключение</button>
+        </div>
+      </div>}
+      <div className="wp-member-table">
+        <div className="wp-member-heading"><span>Участник</span><span>Роль</span><span>Ответственный за ресурсы</span><span>В команде с</span></div>
+        {visibleMembers.map(member => {
+          const own = member.userId === user.id;
+          const responsibleFor = resources.filter(r => r.responsibleUsers.some(u => u.userId === member.userId)).map(r => r.name);
+          const canRemove = isManager && member.role !== 'OWNER' && !own && (org?.role === 'OWNER' || member.role === 'EMPLOYEE');
+          return <div className="wp-member-row" key={member.userId}>
+            <div className="wp-member-person"><span className={`wp-member-avatar ${own ? 'wp-avatar-green' : member.role === 'OWNER' ? 'wp-avatar-purple' : 'wp-avatar-sand'}`}>{initials(member.name)}</span><span><strong>{member.name}{own && <small>Вы</small>}</strong><span>{member.email}</span></span></div>
+            <span>{org?.role === 'OWNER' && member.role !== 'OWNER' ? (
+              <select className="wp-filter-select" aria-label={`Роль для ${member.name}`} disabled={busy} value={member.role} onChange={event => void updateRole(member.userId, event.target.value as 'ADMIN' | 'EMPLOYEE')}>
+                <option value="ADMIN">Администратор</option>
+                <option value="EMPLOYEE">Сотрудник</option>
+              </select>
+            ) : <span className={`wp-role-badge${member.role === 'OWNER' ? ' wp-role-owner' : member.role === 'ADMIN' ? ' wp-role-admin' : ''}`}>{orgRoles[member.role]}</span>}</span>
+            <div className="wp-member-responsibility">{responsibleFor.length > 0 && <Icon name="shield" size={14} />}<span>{responsibleFor.length ? responsibleFor.join(', ') : '—'}</span></div>
+            <div className="wp-member-joined" style={{ display: 'flex', alignItems: 'center', gap: 8, justifyContent: 'space-between' }}>
+              <span>{displayDate(member.createdAt, zone)}</span>
+              {canRemove && <button type="button" className="wp-button wp-button-reject" data-wp-local disabled={busy} onClick={() => { setRemoving(member); setNotice(''); }}>Исключить</button>}
+            </div>
+          </div>;
+        })}
+        {visibleMembers.length === 0 && <div className="wp-empty"><Icon name="search" size={26} /><h3>Участники не найдены</h3><p>Измените имя, адрес почты или роль.</p></div>}
+      </div>
+      <div className="wp-list-footer"><span>Показано {visibleMembers.length} из {members.length} участников</span><span className="wp-footer-note"><Icon name="shield" size={14} />Ответственные согласуют заявки по закреплённым ресурсам</span></div>
+    </>}
+
+    {tab === 'invites' && isManager && <>
+      <div className="wp-info-bar"><Icon name="mail" size={20} /><div><strong>Приглашения действуют 7 дней</strong><p>Каждое приглашение персональное, привязано к email и используется один раз.</p></div></div>
+      <form className="wp-panel wp-settings-panel" onSubmit={sendInvite}>
+        <h2>Создать приглашение</h2>
+        <div className="wp-form-grid" style={{ marginTop: 12 }}>
+          <label className="wp-field wp-field-full">Электронная почта коллеги<input type="email" required value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} placeholder="colleague@company.ru" /></label>
+        </div>
+        {inviteToken && <label className="wp-field wp-field-full" style={{ marginTop: 14 }}>Токен приглашения (передайте адресату)<input readOnly value={inviteToken} onFocus={e => e.currentTarget.select()} /></label>}
+        <div className="wp-approval-actions"><button type="submit" className="wp-button wp-button-brand" data-wp-local disabled={busy}>{busy ? 'Создаём…' : 'Выпустить приглашение'}</button></div>
+      </form>
+    </>}
+
+    {tab === 'requests' && isManager && <>
+      {requestsQuery.isPending && <div className="empty-state" role="status">Загружаем заявки…</div>}
+      {requestsQuery.isError && <div className="empty-state" role="alert"><p>{errorText(requestsQuery.error)}</p></div>}
+      {!requestsQuery.isPending && !requests.length && <div className="wp-empty"><Icon name="check" size={30} /><h3>Нет ожидающих заявок</h3><p>Когда пользователь подаст заявку на вступление, она появится здесь.</p></div>}
+      {requests.map(request => <div className="wp-panel wp-join-request" key={request.id} style={{ marginBottom: 12 }}>
+        <span className="wp-member-avatar wp-avatar-rose">{initials(request.user.name)}</span>
+        <div><h2>{request.user.name}</h2><p>{request.user.email}</p><span className="wp-section-description">Заявка от {displayDate(request.createdAt, zone)}</span></div>
+        <div className="wp-join-actions">
+          <button type="button" className="wp-button" data-wp-local disabled={busy} onClick={() => void decideRequest(request.id, 'REJECTED')}>Отклонить</button>
+          <button type="button" className="wp-button wp-button-brand" data-wp-local disabled={busy} onClick={() => void decideRequest(request.id, 'APPROVED')}><Icon name="check" size={15} />Принять в команду</button>
+        </div>
+      </div>)}
+    </>}
   </div>;
 }
 
 function SettingsPage() {
-  const [tab, setTab] = useState('general');
-  const [logo, setLogo] = useState('');
-  useEffect(() => () => {
-    if (logo) URL.revokeObjectURL(logo);
-  }, [logo]);
-  return <div className="wp-page wp-settings-layout"><nav className="wp-settings-nav" aria-label="Разделы настроек">{[{ id: 'general', title: 'Общие настройки', icon: 'building' }, { id: 'schedule', title: 'Рабочее время', icon: 'clock' }, { id: 'booking', title: 'Правила бронирования', icon: 'calendar' }, { id: 'notifications', title: 'Уведомления', icon: 'mail' }].map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} className={tab === item.id ? 'wp-settings-nav-active' : ''} onClick={() => setTab(item.id)}><Icon name={item.icon} size={17} />{item.title}<Icon name="arrow-right" size={13} /></button>)}</nav><div className="wp-settings-content">
-    {tab === 'general' && <><section className="wp-panel wp-settings-panel"><h2>Информация об организации</h2><p className="wp-section-description">Эти данные видят участники вашей команды.</p><div className="wp-org-identity">{logo ? <img className="wp-org-logo" src={logo} alt="" /> : <span className="wp-org-mark">с<span /></span>}<div><strong>Медиацентр «Среда»</strong></div><label className="wp-button wp-logo-upload">Изменить логотип<input type="file" accept="image/*" aria-label="Изменить логотип" onChange={event => { const file = event.target.files?.[0]; if (file?.type.startsWith('image/')) setLogo(URL.createObjectURL(file)); }} /></label></div><div className="wp-form-grid"><label className="wp-field wp-field-full">Название организации<input defaultValue="Медиацентр «Среда»" /></label><label className="wp-field">ИНН <span className="wp-optional">необязательно</span><input defaultValue="" placeholder="Укажите ИНН организации" /></label><label className="wp-field">Город<input defaultValue="Барнаул" /></label><label className="wp-field wp-field-full">Часовой пояс<select defaultValue="Asia/Barnaul"><option value="Asia/Barnaul">Барнаул · Asia/Barnaul (UTC+7)</option></select><small>Время во всех календарях организации показывается в этом часовом поясе.</small></label><label className="wp-field wp-field-full">Описание<textarea rows={3} defaultValue="Общее пространство команды: студии, оборудование и специалисты для наших проектов." /></label></div></section><section className="wp-panel wp-settings-panel"><h2>Доступность организации</h2><p className="wp-section-description">Выберите, как новые участники смогут найти вашу команду.</p><Toggle title="Показывать в поиске" description="Организацию можно найти по названию или ИНН. Вступление требует одобрения администратора." initial /><div className="wp-subtle-note"><Icon name="shield" size={15} /><span>Ресурсы и бронирования доступны только действующим участникам.</span></div></section></>}
-    {tab === 'schedule' && <section className="wp-panel wp-settings-panel"><h2>Рабочее время организации</h2><p className="wp-section-description">Ресурсы наследуют этот график, если для них не указан индивидуальный.</p><div className="wp-timezone-note"><Icon name="clock" size={15} />Asia/Barnaul · UTC+7</div><div className="wp-working-days">{['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'].map((day, index) => <WorkingDay key={day} day={day} initial={index < 5} />)}</div><div className="wp-subtle-note"><Icon name="calendar" size={15} /><span>Обслуживание, ремонт и другие исключения задаются в карточке ресурса.</span></div></section>}
-    {tab === 'booking' && <><section className="wp-panel wp-settings-panel"><h2>Согласование и исправление</h2><p className="wp-section-description">Два независимых срока для заявок вашей организации.</p><div className="wp-rule-setting"><span className="wp-rule-icon"><Icon name="clock" size={21} /></span><div><h3>Первоначальное согласование</h3><p>Сколько времени есть у ответственных на решение по ресурсам.</p></div><label className="wp-hours-input"><input type="number" min="1" defaultValue="24" aria-label="Срок первоначального согласования в часах" /><span>часа</span></label></div><div className="wp-rule-setting"><span className="wp-rule-icon wp-rule-icon-purple"><Icon name="settings" size={21} /></span><div><h3>Исправление после отказа</h3><p>Сколько времени есть у автора на замену или удаление отклонённого ресурса.</p></div><label className="wp-hours-input"><input type="number" min="1" defaultValue="24" aria-label="Срок исправления в часах" /><span>часа</span></label></div><div className="wp-info-bar wp-info-bar-amber"><Icon name="clock" size={20} /><div><strong>После истечения срока заявка отменяется</strong><p>Удержания ресурсов освобождаются. Несогласованная заявка также отменяется при наступлении времени начала.</p></div></div></section><section className="wp-panel wp-settings-panel"><h2>Подтверждение ресурсов</h2><p className="wp-section-description">Способ подтверждения — автоматически или через ответственного — настраивается в карточке каждого ресурса.</p><div className="wp-subtle-note"><Icon name="check" size={15} /><span>Заявка подтверждается, когда согласован весь выбранный набор. У всех ресурсов один общий интервал.</span></div></section></>}
-    {tab === 'notifications' && <section className="wp-panel wp-settings-panel"><h2>Уведомления в приложении</h2><p className="wp-section-description">События появляются в центре уведомлений и отмечаются счётчиком.</p><Toggle title="Мои бронирования" description="Согласование, исправление, изменение и отмена ваших заявок." initial /><Toggle title="Заявки на согласование" description="Новые заявки и изменения по ресурсам, за которые вы отвечаете." initial /><Toggle title="События команды" description="Приглашения и заявки на вступление в организацию." initial /><div className="wp-subtle-note"><Icon name="mail" size={15} /><span>На почту отправляется только письмо для подтверждения учётной записи.</span></div></section>}
-    <div className="wp-settings-footer"><span>Изменения применяются к текущей организации</span><button type="button" className="wp-button wp-button-brand" onClick={event => {
-      const inputs = event.currentTarget.closest('.wp-settings-content')?.querySelectorAll<HTMLInputElement>('input');
-      for (const input of inputs ?? []) {
-        if (!input.reportValidity()) { event.preventDefault(); event.stopPropagation(); break; }
-      }
-    }}>Сохранить изменения</button></div>
-  </div></div>;
-}
+  const { org } = useWorkspace();
+  const isOwner = org?.role === 'OWNER';
+  const cache = useQueryClient();
+  const scheduleQuery = useOrgSchedule();
 
-function WorkingDay({ day, initial }: { day: string; initial: boolean }) {
-  const [enabled, setEnabled] = useState(initial);
-  const [start, setStart] = useState('09:00');
-  const [end, setEnd] = useState('19:00');
-  return <div className={`wp-day-row${enabled ? '' : ' wp-day-weekend'}`}><label><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />{day}</label>{enabled ? <div className="wp-day-times"><TimeInput label={`${day}, начало рабочего дня`} value={start} onChange={setStart} required hideLabel /><span className="time-range-dash">—</span><TimeInput label={`${day}, окончание рабочего дня`} value={end} onChange={setEnd} after={start} required hideLabel /></div> : <span>Выходной</span>}</div>;
-}
+  const [tab, setTab] = useState<'general' | 'schedule' | 'booking' | 'notifications'>('general');
+  const [name, setName] = useState(org?.name ?? '');
+  const [inn, setInn] = useState(org?.inn ?? '');
+  const [city, setCity] = useState(org?.city ?? '');
+  const [timezone, setTimezone] = useState(org?.timezone ?? 'Asia/Barnaul');
+  const [description, setDescription] = useState(org?.description ?? '');
+  const [discoverable, setDiscoverable] = useState(org?.discoverable ?? false);
+  const [approvalHours, setApprovalHours] = useState(String(org?.approvalDeadlineHours ?? 24));
+  const [revisionHours, setRevisionHours] = useState(String(org?.revisionDeadlineHours ?? 24));
 
-function Toggle({ title, description, initial = false }: { title: string; description: string; initial?: boolean }) {
-  const [checked, setChecked] = useState(initial);
-  return <div className="wp-toggle-row"><div><h3>{title}</h3><p>{description}</p></div><button type="button" role="switch" aria-checked={checked} aria-label={title} onClick={() => setChecked(!checked)} className={`wp-toggle${checked ? ' wp-toggle-checked' : ''}`}><span /></button></div>;
-}
-
-export function WorkspacePage({ page, role, onAddResource, onCancelBooking }: WorkspacePageProps) {
+  const [scheduleDraft, setScheduleDraft] = useState<{ dayOfWeek: number; enabled: boolean; startTime: string; endTime: string }[] | null>(null);
+  const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(''), 6000);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
+  const [savedMsg, setSavedMsg] = useState('');
+
+  if (!org) return null;
+
+  const scheduleRows = scheduleDraft ?? dayNames.map((_, dayOfWeek) => {
+    const slot = scheduleQuery.data?.intervals.find(item => item.dayOfWeek === dayOfWeek);
+    return {
+      dayOfWeek,
+      enabled: !!slot,
+      startTime: slot?.startTime ?? '09:00',
+      endTime: slot?.endTime ?? '19:00',
+    };
+  });
+
+  const tzOptions = timezones.some(item => item.value === timezone)
+    ? timezones
+    : [{ value: timezone, label: timezone }, ...timezones];
+
+  async function saveChanges() {
+    if (!org || !isOwner || busy) return;
+    setBusy(true);
+    setNotice('');
+    setSavedMsg('');
+    try {
+      if (tab === 'schedule') {
+        const intervals = scheduleRows
+          .filter(row => row.enabled)
+          .map(({ dayOfWeek, startTime, endTime }) => ({ dayOfWeek, startTime, endTime }));
+        await api.put(`/organizations/${org.id}/schedule`, { intervals });
+        await cache.invalidateQueries({ queryKey: ['org-schedule', org.id] });
+        await cache.invalidateQueries({ queryKey: ['resources', org.id] });
+        setScheduleDraft(null);
+      } else if (tab === 'general' || tab === 'booking') {
+        const payload: Partial<Organization> & { approvalDeadlineHours?: number; revisionDeadlineHours?: number } = tab === 'general'
+          ? {
+              name: name.trim(),
+              inn: inn.trim() || null,
+              city: city.trim() || null,
+              timezone,
+              description: description.trim() || null,
+              discoverable,
+            }
+          : {
+              approvalDeadlineHours: Number(approvalHours),
+              revisionDeadlineHours: Number(revisionHours),
+            };
+        await api.patch(`/organizations/${org.id}`, payload);
+        await cache.invalidateQueries({ queryKey: ['organizations'] });
+      }
+      setSavedMsg('Изменения сохранены.');
+    } catch (err) {
+      setNotice(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="wp-page wp-settings-layout">
+    <nav className="wp-settings-nav" aria-label="Разделы настроек">{[
+      { id: 'general' as const, title: 'Общие настройки', icon: 'building' },
+      { id: 'schedule' as const, title: 'Рабочее время', icon: 'clock' },
+      { id: 'booking' as const, title: 'Правила бронирования', icon: 'calendar' },
+      { id: 'notifications' as const, title: 'Уведомления', icon: 'mail' },
+    ].map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} className={tab === item.id ? 'wp-settings-nav-active' : ''} onClick={() => { setTab(item.id); setNotice(''); setSavedMsg(''); }}><Icon name={item.icon} size={17} />{item.title}<Icon name="arrow-right" size={13} /></button>)}</nav>
+    <div className="wp-settings-content">
+      {!isOwner && <p className="wp-role-context"><Icon name="shield" size={15} />Изменять настройки организации может только её владелец.</p>}
+      {tab === 'general' && <>
+        <section className="wp-panel wp-settings-panel">
+          <h2>Информация об организации</h2>
+          <p className="wp-section-description">Эти данные видят участники вашей команды.</p>
+          <div className="wp-form-grid" style={{ marginTop: 16 }}>
+            <label className="wp-field wp-field-full">Название организации<input value={name} disabled={!isOwner} maxLength={200} required onChange={event => setName(event.target.value)} /></label>
+            <label className="wp-field">ИНН <span className="wp-optional">необязательно</span><input value={inn} disabled={!isOwner} pattern="(?:[0-9]{10}|[0-9]{12})" placeholder="10 или 12 цифр" onChange={event => setInn(event.target.value)} /></label>
+            <label className="wp-field">Город<input value={city} disabled={!isOwner} maxLength={100} placeholder="Например, Барнаул" onChange={event => setCity(event.target.value)} /></label>
+            <label className="wp-field wp-field-full">Часовой пояс<select value={timezone} disabled={!isOwner} onChange={event => setTimezone(event.target.value)}>{tzOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select><small>Время во всех календарях организации показывается в этом часовом поясе.</small></label>
+            <label className="wp-field wp-field-full">Описание<textarea rows={3} value={description} disabled={!isOwner} maxLength={4000} onChange={event => setDescription(event.target.value)} /></label>
+          </div>
+        </section>
+        <section className="wp-panel wp-settings-panel">
+          <h2>Доступность организации</h2>
+          <p className="wp-section-description">Выберите, как новые участники смогут найти вашу команду.</p>
+          <Toggle title="Показывать в поиске" description="Организацию можно найти по названию или ИНН. Вступление требует одобрения администратора." checked={discoverable} disabled={!isOwner} onChange={setDiscoverable} />
+          <div className="wp-subtle-note"><Icon name="shield" size={15} /><span>Ресурсы и бронирования доступны только действующим участникам.</span></div>
+        </section>
+      </>}
+      {tab === 'schedule' && <section className="wp-panel wp-settings-panel">
+        <h2>Рабочее время организации</h2>
+        <p className="wp-section-description">Ресурсы наследуют этот график, если для них не указан индивидуальный.</p>
+        <div className="wp-timezone-note"><Icon name="clock" size={15} />{org.timezone}</div>
+        {scheduleQuery.isPending ? <p style={{ marginTop: 16 }}>Загружаем график…</p> : <div className="wp-working-days">
+          {scheduleRows.map((row, index) => <WorkingDay
+            key={row.dayOfWeek}
+            day={dayNames[index]}
+            enabled={row.enabled}
+            start={row.startTime}
+            end={row.endTime}
+            disabled={!isOwner}
+            onChange={patch => setScheduleDraft(scheduleRows.map((item, idx) => idx === index ? { ...item, ...patch } : item))}
+          />)}
+        </div>}
+        <div className="wp-subtle-note"><Icon name="calendar" size={15} /><span>Обслуживание, ремонт и другие исключения задаются в карточке ресурса.</span></div>
+      </section>}
+      {tab === 'booking' && <>
+        <section className="wp-panel wp-settings-panel">
+          <h2>Согласование и исправление</h2>
+          <p className="wp-section-description">Два независимых срока для заявок вашей организации.</p>
+          <div className="wp-rule-setting"><span className="wp-rule-icon"><Icon name="clock" size={21} /></span><div><h3>Первоначальное согласование</h3><p>Сколько времени есть у ответственных на решение по ресурсам.</p></div><label className="wp-hours-input"><input type="number" min="1" max="720" disabled={!isOwner} value={approvalHours} onChange={event => setApprovalHours(event.target.value)} aria-label="Срок первоначального согласования в часах" /><span>ч</span></label></div>
+          <div className="wp-rule-setting"><span className="wp-rule-icon wp-rule-icon-purple"><Icon name="settings" size={21} /></span><div><h3>Исправление после отказа</h3><p>Сколько времени есть у автора на замену или удаление отклонённого ресурса.</p></div><label className="wp-hours-input"><input type="number" min="1" max="720" disabled={!isOwner} value={revisionHours} onChange={event => setRevisionHours(event.target.value)} aria-label="Срок исправления в часах" /><span>ч</span></label></div>
+          <div className="wp-info-bar wp-info-bar-amber"><Icon name="clock" size={20} /><div><strong>После истечения срока заявка отменяется</strong><p>Удержания ресурсов освобождаются. Несогласованная заявка также отменяется при наступлении времени начала.</p></div></div>
+        </section>
+      </>}
+      {tab === 'notifications' && <section className="wp-panel wp-settings-panel"><h2>Уведомления в приложении</h2><p className="wp-section-description">События появляются в центре уведомлений и отмечаются счётчиком.</p><div className="wp-subtle-note"><Icon name="mail" size={15} /><span>Внешние почтовые уведомления не отправляются в первой версии; подтверждение email используется только для учётной записи.</span></div></section>}
+      {notice && <p className="booking-preview-notice" role="alert">{notice}</p>}
+      {savedMsg && <p className="availability-result" role="status">{savedMsg}</p>}
+      {isOwner && tab !== 'notifications' && <div className="wp-settings-footer"><span>Изменения применяются к текущей организации</span><button type="button" className="wp-button wp-button-brand" data-wp-local disabled={busy} onClick={event => {
+        const inputs = event.currentTarget.closest('.wp-settings-content')?.querySelectorAll<HTMLInputElement>('input');
+        for (const input of inputs ?? []) {
+          if (!input.reportValidity()) { event.preventDefault(); event.stopPropagation(); return; }
+        }
+        void saveChanges();
+      }}>{busy ? 'Сохраняем…' : 'Сохранить изменения'}</button></div>}
+    </div>
+  </div>;
+}
+
+function WorkingDay({
+  day, enabled, start, end, disabled, onChange,
+}: {
+  day: string; enabled: boolean; start: string; end: string; disabled: boolean;
+  onChange: (patch: { enabled?: boolean; startTime?: string; endTime?: string }) => void;
+}) {
+  return <div className={`wp-day-row${enabled ? '' : ' wp-day-weekend'}`}>
+    <label><input type="checkbox" checked={enabled} disabled={disabled} onChange={event => onChange({ enabled: event.target.checked })} />{day}</label>
+    {enabled ? <div className="wp-day-times">
+      <TimeInput label={`${day}, начало рабочего дня`} value={start} onChange={value => onChange({ startTime: value })} required hideLabel />
+      <span className="time-range-dash">—</span>
+      <TimeInput label={`${day}, окончание рабочего дня`} value={end} onChange={value => onChange({ endTime: value })} after={start} required hideLabel />
+    </div> : <span>Выходной</span>}
+  </div>;
+}
+
+function Toggle({
+  title, description, checked, disabled, onChange,
+}: {
+  title: string; description: string; checked: boolean; disabled?: boolean; onChange: (value: boolean) => void;
+}) {
+  return <div className="wp-toggle-row"><div><h3>{title}</h3><p>{description}</p></div><button type="button" role="switch" aria-checked={checked} aria-label={title} disabled={disabled} onClick={() => onChange(!checked)} className={`wp-toggle${checked ? ' wp-toggle-checked' : ''}`}><span /></button></div>;
+}
+
+export function WorkspacePage({ page, role, onCancelBooking, onEditBooking }: WorkspacePageProps) {
   let content;
   switch (page) {
-    case 'resources': content = <ResourcesPage role={role} onAddResource={onAddResource} />; break;
-    case 'bookings': content = <BookingsPage key={role} role={role} onCancelBooking={onCancelBooking} />; break;
+    case 'resources': content = <ResourcesPage role={role} />; break;
+    case 'bookings': content = <BookingsPage key={role} role={role} onCancelBooking={onCancelBooking} onEditBooking={onEditBooking} />; break;
     case 'approvals': content = <ApprovalsPage key={role} role={role} />; break;
     case 'team': content = <TeamPage />; break;
     case 'settings': content = <SettingsPage />; break;
   }
-  return <div className="wp-page-host" onClick={event => {
-    const button = (event.target as Element).closest('button');
-    if (!button || button.hasAttribute('aria-pressed') || button.getAttribute('role') === 'switch' || button.hasAttribute('data-wp-local')) return;
-    const label = button.getAttribute('aria-label') ?? button.textContent?.trim() ?? 'Действие';
-    if (label.includes('Сохранить')) setNotice('Сохранение изменений недоступно.');
-    else if (label.includes('Согласовать') || label.includes('Отклонить')) setNotice('Отправка решения недоступна.');
-    else if (label.includes('Отозвать')) setNotice('Отзыв приглашения недоступен.');
-    else if (label.includes('Принять')) setNotice('Приём участника недоступен.');
-  }}>{content}{notice && <div className="wp-preview-notice" role="status"><Icon name="info" size={19} /><p>{notice}</p><button type="button" aria-label="Закрыть сообщение" data-wp-local onClick={() => setNotice('')}><Icon name="x" size={16} /></button></div>}</div>;
+  return <div className="wp-page-host">{content}</div>;
 }

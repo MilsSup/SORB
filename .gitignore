@@ -6,5 +6,7 @@ coverage/
 !.env.example
 *.tsbuildinfo
 backend/src/generated/
+backend/uploads/
+uploads/
 *.log
 .npm-cache/

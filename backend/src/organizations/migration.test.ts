@@ -10,6 +10,9 @@ const githubSchema = migration('20261026000000_github_schema');
 const membership = migration('20261125000000_organization_membership');
 const emailIdentity = migration('20261126000000_email_identity');
 const bookings = migration('20261127000000_bookings_api');
+const resourcesSchedules = migration('20261201000000_resources_schedules');
+const approvalsNotifications = migration('20261201010000_approvals_revisions_notifications');
+const resourceMedia = migration('20261201020000_resource_media');
 const bootstrapId = '00000000-0000-4000-8000-000000000008';
 
 let db: PGlite;
@@ -93,6 +96,25 @@ it('keeps legacy users, scoped roles, bookings and resource links across all mig
     .rejects.toMatchObject({ code: '23505', constraint: 'Membership_one_owner_per_organization' });
   await expect(db.exec(`UPDATE users SET email = 'StAfF@example.com' WHERE email = 'admin@example.com'`))
     .rejects.toMatchObject({ code: '23505', constraint: 'users_email_insensitive_key' });
+
+  await db.exec(`INSERT INTO resource_owner (resource_id, user_id) VALUES (1, 3)`);
+  await db.exec(resourcesSchedules);
+  const groupOrgs = await db.query(`
+    SELECT g.name, c.name AS organization FROM groups g
+    LEFT JOIN company c ON c.public_id = g."organizationId" ORDER BY g.id`);
+  expect(groupOrgs.rows).toEqual([{ name: 'Комнаты', organization: 'Studio' }]);
+  const ownersCount = await db.query(`SELECT count(*)::int AS count FROM resource_owner WHERE resource_id = 1 AND user_id = 3`);
+  expect(ownersCount.rows).toEqual([{ count: 1 }]);
+  await expect(db.exec(`INSERT INTO resource_owner (resource_id, user_id) VALUES (1, 3)`))
+    .rejects.toMatchObject({ code: '23505', constraint: 'uq_resource_owner' });
+
+  await db.exec(approvalsNotifications);
+  const migratedResourceApprovals = await db.query(`SELECT "approvalStatus" FROM booking_resource WHERE booking_id = 1`);
+  expect(migratedResourceApprovals.rows).toEqual([{ approvalStatus: 'approved' }]);
+
+  await db.exec(resourceMedia);
+  const mediaTable = await db.query(`SELECT to_regclass('"ResourceMedia"') IS NOT NULL AS exists`);
+  expect(mediaTable.rows).toEqual([{ exists: true }]);
 });
 
 it('preserves an already migrated database when ambiguous email identities block the new migration', async () => {

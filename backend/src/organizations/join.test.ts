@@ -6,11 +6,12 @@ import { registerJoining } from './join.js';
 
 const tx = vi.hoisted(() => ({
   organization: { findFirst: vi.fn() },
-  membership: { findUnique: vi.fn(), findFirst: vi.fn(), createMany: vi.fn(), findUniqueOrThrow: vi.fn() },
+  membership: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), createMany: vi.fn(), findUniqueOrThrow: vi.fn() },
   joinRequest: {
     updateMany: vi.fn(), createMany: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(),
   },
   invitation: { create: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+  notification: { createMany: vi.fn() },
   user: { findUnique: vi.fn() },
 }));
 // The HTTP scenarios run without a database connection or a session store.
@@ -56,6 +57,7 @@ it('hides closed organizations when applying by id', async () => {
 it('does not grant membership on application, and reports an already pending application', async () => {
   tx.organization.findFirst.mockResolvedValue({ id: organizationId });
   tx.membership.findUnique.mockResolvedValue(null);
+  tx.membership.findMany.mockResolvedValue([{ userId: managerId }]);
   tx.joinRequest.updateMany.mockResolvedValue({ count: 0 });
   tx.joinRequest.createMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
   tx.joinRequest.findUniqueOrThrow.mockResolvedValue(pending);
@@ -128,7 +130,7 @@ it('accepts only an unused invitation for the verified recipient before expiry',
   vi.useFakeTimers();
   vi.setSystemTime(now);
   tx.user.findUnique.mockResolvedValueOnce({ email, emailVerifiedAt: null }).mockResolvedValue({ email, emailVerifiedAt: now });
-  tx.invitation.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: inviteId, organizationId });
+  tx.invitation.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: inviteId, organizationId, createdById: managerId });
   const membership = { organizationId, userId: applicantId, role: 'EMPLOYEE' };
   tx.membership.findUniqueOrThrow.mockResolvedValue(membership);
   const api = client(applicantId);

@@ -50,6 +50,7 @@
 .ac-org-card-bottom a, .ac-org-open-link { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 600; color: var(--brand); text-decoration: none; background: transparent; padding: 0; border: 0; cursor: pointer; }
 .ac-org-card-bottom a:hover, .ac-org-open-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .ac-organization-notice { margin-top: 18px; }
+.ac-find-match { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); font-size: 13px; font-weight: 500; }
 .ac-team-banner { display: flex; align-items: center; gap: 16px; margin-top: 18px; padding: 18px 22px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .ac-team-banner-copy { flex: 1; min-width: 0; }
 .ac-team-banner h3 { font-size: 14px; font-weight: 600; }

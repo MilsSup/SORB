@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
-import { buildApp } from './app.js';
+import { buildApp, resolveCorsOrigin } from './app.js';
 import { prisma } from './lib/prisma.js';
 
 const app = buildApp();
@@ -24,6 +24,12 @@ it('allows the configured frontend origin', async () => {
   });
   expect(response.status).toBe(204);
   expect(response.headers.get('access-control-allow-origin')).toBe('http://localhost:5173');
+});
+
+it('allows loopback twin origin in development mode only', () => {
+  expect(resolveCorsOrigin('http://localhost:5173', 'development')).toEqual(['http://localhost:5173', 'http://127.0.0.1:5173']);
+  expect(resolveCorsOrigin('http://127.0.0.1:5173', 'development')).toEqual(['http://127.0.0.1:5173', 'http://localhost:5173']);
+  expect(resolveCorsOrigin('http://localhost:5173', 'production')).toBe('http://localhost:5173');
 });
 
 it('does not allow an unconfigured frontend origin', async () => {

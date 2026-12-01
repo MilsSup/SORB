@@ -3,8 +3,12 @@ import { buildApp } from './app.js';
 import { Prisma } from './generated/prisma/client.js';
 
 const db = vi.hoisted(() => ({
-  session: { findFirst: vi.fn() }, membership: { findUnique: vi.fn() }, resource: { findMany: vi.fn() },
-  booking: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+  session: { findFirst: vi.fn() }, membership: { findUnique: vi.fn(), findMany: vi.fn() }, resource: { findMany: vi.fn() },
+  organization: { findUnique: vi.fn() }, scheduleInterval: { findMany: vi.fn() }, resourceException: { findMany: vi.fn() },
+  resource_owner: { findMany: vi.fn() },
+  booking: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  bookingDecision: { createMany: vi.fn() },
+  notification: { createMany: vi.fn() },
   $queryRaw: vi.fn(), $transaction: vi.fn(),
 }));
 vi.mock('./lib/prisma.js', () => ({ prisma: db }));
@@ -21,7 +25,10 @@ const now = new Date('2028-01-04T05:00:00.000Z');
 const startAt = '2028-01-06T08:00:00.000Z';
 const endAt = '2028-01-06T09:00:00.000Z';
 const input = { requestId, name: 'Запись интервью', resourceIds: [2, 1], startAt, endAt };
-const resources = [{ id: 1, name: 'Студия', requiresApproval: false }, { id: 2, name: 'Камера', requiresApproval: false }];
+const resources = [
+  { id: 1, name: 'Студия', requiresApproval: false, useOrganizationSchedule: true },
+  { id: 2, name: 'Камера', requiresApproval: false, useOrganizationSchedule: true },
+];
 const member = { userId, role: 'EMPLOYEE', user: { legacyId: 7 } };
 const booking = {
   id: 1, name: input.name, organizationId, assignedUserId: userId, users: { id: userId, name: 'Анна' },
@@ -44,6 +51,13 @@ beforeEach(() => {
   db.$transaction.mockImplementation((operation: (tx: typeof db) => Promise<unknown>) => operation(db));
   db.session.findFirst.mockResolvedValue({ userId });
   db.membership.findUnique.mockResolvedValue(member);
+  db.membership.findMany.mockResolvedValue([]);
+  db.organization.findUnique.mockResolvedValue({
+    timezone: 'Asia/Barnaul', hasCustomSchedule: false, approvalDeadlineHours: 24, revisionDeadlineHours: 24, schedules: [],
+  });
+  db.scheduleInterval.findMany.mockResolvedValue([]);
+  db.resourceException.findMany.mockResolvedValue([]);
+  db.resource_owner.findMany.mockResolvedValue([]);
   db.$queryRaw.mockResolvedValue(resources);
   db.booking.findMany.mockResolvedValue([]);
   db.booking.findUnique.mockResolvedValue(null);
@@ -72,7 +86,11 @@ it.each([false, true])('creates all links atomically and records automatic or ma
   expect(db.booking.create).toHaveBeenCalledWith(expect.objectContaining({ data: {
     organizationId, user_id: 7, assignedUserId: userId, name: input.name, description: null, requestId,
     time_start: booking.time_start, time_end: booking.time_end,
-    booking_resource: { create: [{ resource_id: 1 }, { resource_id: 2 }] },
+    approvalDeadlineAt: manual ? new Date(now.getTime() + 24 * 3_600_000) : null,
+    booking_resource: { create: [
+      { resource_id: 1, approvalStatus: 'approved', isAutomatic: true, decidedAt: now },
+      { resource_id: 2, approvalStatus: manual ? 'pending' : 'approved', isAutomatic: !manual, decidedAt: manual ? null : now },
+    ] },
     booking_approve: { create: { is_aprove: manual ? null : true } },
   } }));
 });
@@ -83,8 +101,9 @@ it('checks a half-open interval and rejects an overlap without writing any part 
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: expect.stringContaining('Камера') });
   expect(db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
-    cancelledAt: null, membershipCancelledAt: null, time_start: { lt: booking.time_end }, time_end: { gt: booking.time_start },
-    booking_resource: { some: { resource_id: { in: input.resourceIds } } },
+    cancelledAt: null, membershipCancelledAt: null, appliedAt: null,
+    time_start: { lt: booking.time_end }, time_end: { gt: booking.time_start },
+    booking_resource: { some: { resource_id: { in: [1, 2] }, approvalStatus: { not: 'rejected' } } },
   } }));
   expect(db.booking.create).not.toHaveBeenCalled();
 });
@@ -147,7 +166,7 @@ it('scopes list queries and returns only authorized resource details and derived
   const response = await request(path + '?from=' + startAt + '&to=' + endAt);
   expect(await response.json()).toMatchObject([{ resourceIds: [1, 2], status: 'cancelled', canCancel: false, cancellationReason: 'Истёк срок согласования' }]);
   expect(db.booking.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
-    organizationId, time_start: { lt: booking.time_end }, time_end: { gt: booking.time_start },
+    organizationId, appliedAt: null, time_start: { lt: booking.time_end }, time_end: { gt: booking.time_start },
   } }));
 });
 
@@ -163,7 +182,10 @@ it('records the author and reason of cancellation once and returns them on a rep
     });
   }
   expect(db.booking.update).toHaveBeenCalledTimes(1);
-  expect(db.booking.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 1, organizationId } }));
+  expect(db.booking.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ targetBookingId: 1, appliedAt: null }),
+  }));
+  expect(db.booking.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 1, organizationId, appliedAt: null } }));
 });
 
 it('restricts cancellation to people with booking rights and refuses completed bookings', async () => {
@@ -175,4 +197,28 @@ it('restricts cancellation to people with booking rights and refuses completed b
   vi.setSystemTime(Date.parse(endAt));
   expect((await request(cancel, {})).status).toBe(409);
   expect(db.booking.update).toHaveBeenCalledTimes(1);
+});
+
+it('rejects bookings outside the organization or custom resource schedule', async () => {
+  const outside = { ...input, startAt: '2028-01-06T01:00:00.000Z', endAt: '2028-01-06T02:00:00.000Z' }; // 08:00-09:00 Barnaul
+  const res = await request(path, outside);
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual({ error: expect.stringContaining('рабочий график') });
+  expect(db.booking.create).not.toHaveBeenCalled();
+
+  db.$queryRaw.mockResolvedValue([{ ...resources[0], useOrganizationSchedule: false }, resources[1]]);
+  db.scheduleInterval.findMany.mockResolvedValue([{ resourceId: 1, dayOfWeek: 3, startMinute: 8 * 60, endMinute: 12 * 60 }]);
+  expect((await request(path, outside)).status).toBe(409); // Камера still follows 09:00-19:00
+
+  db.$queryRaw.mockResolvedValue([{ ...resources[0], useOrganizationSchedule: false }]);
+  const customOnly = await request(path, { ...outside, resourceIds: [1] });
+  expect(customOnly.status).toBe(201);
+});
+
+it('rejects bookings overlapping a resource maintenance or repair exception', async () => {
+  db.resourceException.findMany.mockResolvedValue([{ resourceId: 2 }]);
+  const res = await request(path, input);
+  expect(res.status).toBe(409);
+  expect(await res.json()).toEqual({ error: expect.stringContaining('Камера') });
+  expect(db.booking.create).not.toHaveBeenCalled();
 });

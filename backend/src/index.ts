@@ -1,9 +1,11 @@
 import { serve } from '@hono/node-server';
 import { buildApp } from './app.js';
 import { config } from './config.js';
+import { startDeadlineWorker } from './lib/deadlines.js';
 import { prisma } from './lib/prisma.js';
 
 const app = buildApp();
+const stopDeadlineWorker = startDeadlineWorker();
 const server = serve({
   fetch: app.fetch,
   hostname: config.HOST,
@@ -17,6 +19,7 @@ let closing = false;
 function shutdown(error?: Error) {
   if (closing) return;
   closing = true;
+  stopDeadlineWorker();
   if (error) {
     console.error(error);
     process.exitCode = 1;

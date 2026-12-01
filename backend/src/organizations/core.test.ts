@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
   session: { findFirst: vi.fn() },
   membership: { findUnique: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
   organization: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
+  scheduleInterval: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   $queryRaw: vi.fn(),
   $transaction: vi.fn(),
 }));
@@ -15,7 +16,18 @@ const app = buildApp();
 const userId = '00000000-0000-4000-8000-000000000001';
 const orgId = '00000000-0000-4000-8000-000000000002';
 const memberId = '00000000-0000-4000-8000-000000000003';
-const org = { id: orgId, name: 'Медиацентр', inn: null, timezone: 'Asia/Barnaul', discoverable: false };
+const org = {
+  id: orgId,
+  name: 'Медиацентр',
+  inn: null,
+  city: null,
+  timezone: 'Asia/Barnaul',
+  description: null,
+  discoverable: false,
+  hasCustomSchedule: false,
+  approvalDeadlineHours: 24,
+  revisionDeadlineHours: 24,
+};
 const token = 'A'.repeat(43);
 
 function request(path: string, method = 'GET', payload?: unknown) {
@@ -152,4 +164,42 @@ it('preserves the owner role and rejects a second owner', async () => {
   expect((await request(`/organizations/${orgId}/members/${userId}`, 'PATCH', { role: 'EMPLOYEE' })).status).toBe(409);
   expect((await request(`/organizations/${orgId}/members/${memberId}`, 'PATCH', { role: 'OWNER' })).status).toBe(400);
   expect(db.membership.updateMany).not.toHaveBeenCalled();
+});
+
+it('returns default organization schedule and lets the owner customize working hours', async () => {
+  db.membership.findUnique.mockResolvedValue({ organization: { timezone: 'Asia/Barnaul', hasCustomSchedule: false } });
+  const getRes = await request(`/organizations/${orgId}/schedule`);
+  expect(getRes.status).toBe(200);
+  expect(await getRes.json()).toEqual({
+    timezone: 'Asia/Barnaul',
+    hasCustomSchedule: false,
+    intervals: [0, 1, 2, 3, 4].map(dayOfWeek => ({ dayOfWeek, startTime: '09:00', endTime: '19:00' })),
+  });
+
+  db.membership.findUnique.mockResolvedValue({ role: 'OWNER' });
+  db.organization.update.mockResolvedValue({ timezone: 'Asia/Barnaul', hasCustomSchedule: true });
+  const putRes = await request(`/organizations/${orgId}/schedule`, 'PUT', {
+    intervals: [{ dayOfWeek: 0, startTime: '10:00', endTime: '18:00' }],
+  });
+  expect(putRes.status).toBe(200);
+  expect(await putRes.json()).toEqual({
+    timezone: 'Asia/Barnaul',
+    hasCustomSchedule: true,
+    intervals: [{ dayOfWeek: 0, startTime: '10:00', endTime: '18:00' }],
+  });
+  expect(db.scheduleInterval.deleteMany).toHaveBeenCalledWith({ where: { organizationId: orgId, resourceId: null } });
+  expect(db.scheduleInterval.createMany).toHaveBeenCalledWith({
+    data: [{ organizationId: orgId, resourceId: null, dayOfWeek: 0, startMinute: 600, endMinute: 1080 }],
+  });
+});
+
+it('rejects overlapping intervals when updating organization schedule', async () => {
+  const res = await request(`/organizations/${orgId}/schedule`, 'PUT', {
+    intervals: [
+      { dayOfWeek: 0, startTime: '09:00', endTime: '14:00' },
+      { dayOfWeek: 0, startTime: '13:00', endTime: '18:00' },
+    ],
+  });
+  expect(res.status).toBe(400);
+  expect(db.organization.update).not.toHaveBeenCalled();
 });

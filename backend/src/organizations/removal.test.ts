@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   booking: { findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
   invitation: { updateMany: vi.fn() },
   joinRequest: { updateMany: vi.fn() },
+  resource_owner: { deleteMany: vi.fn() },
   $transaction: vi.fn(),
 }));
 vi.mock('../lib/prisma.js', () => ({ prisma: db }));
@@ -30,7 +31,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   db.session.findFirst.mockResolvedValue({ userId: ownerId });
   db.membership.findUnique.mockResolvedValueOnce({ role: 'OWNER' })
-    .mockResolvedValueOnce({ role: 'EMPLOYEE', user: { email: 'member@example.com' } });
+    .mockResolvedValueOnce({ role: 'EMPLOYEE', user: { email: 'member@example.com', legacyId: 12 } });
   db.booking.findFirst.mockResolvedValue(null);
   db.booking.findMany.mockResolvedValue([]);
   db.$transaction.mockImplementation((run: (tx: typeof db) => Promise<unknown>) => run(db));
@@ -61,7 +62,7 @@ it('transfers confirmed bookings to the selected manager and cancels every unfin
   expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
   expect(db.booking.findMany).toHaveBeenCalledWith({
     where: {
-      organizationId, cancelledAt: null, membershipCancelledAt: null, time_start: { gt: now }, time_end: { gt: now },
+      organizationId, cancelledAt: null, membershipCancelledAt: null, appliedAt: null, time_start: { gt: now }, time_end: { gt: now },
       OR: [{ assignedUserId: memberId }, { assignedUserId: null, users: { id: memberId } }],
     },
     select: {
@@ -121,7 +122,7 @@ it.each([null, organizationId])('blocks unresolved ownership or an ongoing booki
   expect(response.status).toBe(409);
   expect(db.booking.findFirst).toHaveBeenCalledWith({
     where: {
-      cancelledAt: null, membershipCancelledAt: null, time_end: { gt: now },
+      cancelledAt: null, membershipCancelledAt: null, appliedAt: null, time_end: { gt: now },
       OR: [{ assignedUserId: memberId }, { assignedUserId: null, users: { id: memberId } }],
       AND: [{ OR: [{ organizationId: null }, { organizationId, time_start: { lte: now } }] }],
     },

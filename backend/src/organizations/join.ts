@@ -4,6 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import type { ApiApp } from '../auth.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { hashToken, issueToken } from '../lib/token.js';
+import { notifyUsers } from '../notifications.js';
 import { membershipTransaction } from './transaction.js';
 
 const organizationParam = z.object({ organizationId: z.uuid() });
@@ -80,6 +81,17 @@ export function registerJoining(app: ApiApp) {
         const inserted = await tx.joinRequest.createMany({ data: { id, ...key }, skipDuplicates: true });
         if (!inserted.count) fail(409, 'Заявка уже ожидает решения.');
       }
+      const managers = await tx.membership.findMany({
+        where: { organizationId, role: { in: ['OWNER', 'ADMIN'] } },
+        select: { userId: true },
+      });
+      await notifyUsers(tx, {
+        organizationId,
+        userIds: managers.map(m => m.userId),
+        type: 'join_request_created',
+        title: 'Новая заявка на вступление',
+        body: 'Пользователь подал заявку на вступление в организацию.',
+      });
       return tx.joinRequest.findUniqueOrThrow({ where: { id }, select: requestSelect });
     });
     return c.json(presentRequest(request), 201);
@@ -125,6 +137,15 @@ export function registerJoining(app: ApiApp) {
       if (decision === 'APPROVED') {
         await tx.membership.createMany({ data: { organizationId, userId: row.userId, role: 'EMPLOYEE' }, skipDuplicates: true });
       }
+      await notifyUsers(tx, {
+        organizationId,
+        userIds: [row.userId],
+        type: 'join_request_decided',
+        title: decision === 'APPROVED' ? 'Заявка на вступление одобрена' : 'Заявка на вступление отклонена',
+        body: decision === 'APPROVED'
+          ? 'Вы приняты в организацию в роли сотрудника.'
+          : 'Администратор отклонил вашу заявку на вступление.',
+      });
       return updated;
     });
     return c.json(presentRequest(request), 200);
@@ -176,7 +197,7 @@ export function registerJoining(app: ApiApp) {
       const now = new Date();
       const invitation = await tx.invitation.findFirst({
         where: { tokenHash, email: user.email.toLowerCase(), acceptedAt: null, expiresAt: { gt: now } },
-        select: { id: true, organizationId: true },
+        select: { id: true, organizationId: true, createdById: true },
       });
       if (!invitation) fail(404, 'Приглашение недоступно.');
       const organizationId = invitation.organizationId;
@@ -185,6 +206,13 @@ export function registerJoining(app: ApiApp) {
       // An invitation satisfies a pending application without an administrator's decision.
       await tx.joinRequest.updateMany({
         where: { organizationId, userId, status: 'PENDING' }, data: { status: 'APPROVED', decidedAt: now, decidedById: null },
+      });
+      await notifyUsers(tx, {
+        organizationId,
+        userIds: [invitation.createdById],
+        type: 'invitation_accepted',
+        title: 'Приглашение принято',
+        body: `Пользователь ${user.email} присоединился к организации по приглашению.`,
       });
       return tx.membership.findUniqueOrThrow({
         where: { organizationId_userId: { organizationId, userId } }, select: { organizationId: true, userId: true, role: true },

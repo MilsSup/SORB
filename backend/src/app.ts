@@ -8,7 +8,18 @@ import { config } from './config.js';
 import { prisma } from './lib/prisma.js';
 import { registerOrganizations } from './organizations/core.js';
 import { registerJoining } from './organizations/join.js';
+import { registerNotifications } from './notifications.js';
+import { registerResources } from './resources.js';
 import { registerBookings } from './bookings.js';
+
+export function resolveCorsOrigin(corsOrigin: string, nodeEnv: string): string | string[] {
+  if (nodeEnv !== 'development') return corsOrigin;
+  const url = new URL(corsOrigin);
+  const port = url.port ? `:${url.port}` : '';
+  if (url.hostname === 'localhost') return [corsOrigin, `${url.protocol}//127.0.0.1${port}`];
+  if (url.hostname === '127.0.0.1') return [corsOrigin, `${url.protocol}//localhost${port}`];
+  return corsOrigin;
+}
 
 export function buildApp() {
   const app = new OpenAPIHono<ApiEnv>({
@@ -22,11 +33,13 @@ export function buildApp() {
     return c.json({ error: 'Внутренняя ошибка сервера' }, 500);
   });
   if (config.NODE_ENV !== 'test') app.use('*', logger());
-  app.use('*', cors({ origin: config.CORS_ORIGIN }));
+  app.use('*', cors({ origin: resolveCorsOrigin(config.CORS_ORIGIN, config.NODE_ENV) }));
   registerAuth(app);
   app.use('/organizations/*', requireSession);
   registerOrganizations(app);
   registerJoining(app);
+  registerNotifications(app);
+  registerResources(app);
   registerBookings(app);
 
   app.openapi(createRoute({

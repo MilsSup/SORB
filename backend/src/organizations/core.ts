@@ -3,6 +3,9 @@ import { HTTPException } from 'hono/http-exception';
 import type { ApiApp } from '../auth.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { prisma } from '../lib/prisma.js';
+import {
+  fromScheduleDto, resolveSchedule, scheduleInputSchema, scheduleSlotInputSchema, toScheduleDto,
+} from '../lib/schedule.js';
 import { membershipTransaction } from './transaction.js';
 
 const scope = { tags: ['Organizations'], security: [{ bearerAuth: [] }] };
@@ -20,16 +23,46 @@ const timezone = z.string().trim().min(1).max(50).refine(value => {
     return false;
   }
 }, 'Укажите часовой пояс IANA');
+const deadlineHours = z.number().int().min(1).max(720);
 const organizationInput = z.strictObject({
   name: z.string().trim().min(1).max(200),
   inn: taxId.nullable().optional(),
+  city: z.string().trim().max(100).nullable().optional(),
   timezone,
+  description: z.string().trim().max(4000).nullable().optional(),
   discoverable: z.boolean().optional(),
+  approvalDeadlineHours: deadlineHours.optional(),
+  revisionDeadlineHours: deadlineHours.optional(),
 });
 const organizationSummary = z.object({ id: z.uuid(), name: z.string(), inn: z.string().nullable() });
-const organization = organizationSummary.extend({ timezone: z.string(), discoverable: z.boolean(), role });
+const organization = organizationSummary.extend({
+  city: z.string().nullable(),
+  timezone: z.string(),
+  description: z.string().nullable(),
+  discoverable: z.boolean(),
+  hasCustomSchedule: z.boolean(),
+  approvalDeadlineHours: z.number().int(),
+  revisionDeadlineHours: z.number().int(),
+  role,
+});
+const scheduleResponse = z.object({
+  timezone: z.string(),
+  hasCustomSchedule: z.boolean(),
+  intervals: z.array(scheduleSlotInputSchema),
+});
 const member = z.object({ userId: z.uuid(), name: z.string(), email: z.string(), role, createdAt: z.iso.datetime() });
-const columns = { id: true, name: true, inn: true, timezone: true, discoverable: true } as const;
+const columns = {
+  id: true,
+  name: true,
+  inn: true,
+  city: true,
+  timezone: true,
+  description: true,
+  discoverable: true,
+  hasCustomSchedule: true,
+  approvalDeadlineHours: true,
+  revisionDeadlineHours: true,
+} as const;
 
 function json<S extends z.ZodType>(description: string, schema: S) {
   return { description, content: { 'application/json': { schema } } };
@@ -144,6 +177,62 @@ export function registerOrganizations(app: ApiApp) {
   });
 
   app.openapi(createRoute({
+    ...scope, method: 'get', path: `${path}/schedule`, summary: 'Получить рабочий график организации',
+    request: { params }, responses: { ...memberResponses, 200: json('График организации', scheduleResponse) },
+  }), async c => {
+    const { organizationId } = c.req.valid('param');
+    const result = await membershipTransaction(async tx => {
+      const membership = await tx.membership.findUnique({
+        where: { organizationId_userId: { organizationId, userId: c.get('userId') } },
+        select: { organization: { select: { timezone: true, hasCustomSchedule: true } } },
+      });
+      if (!membership) throw new HTTPException(404, { message: 'Организация недоступна' });
+      const rows = membership.organization.hasCustomSchedule
+        ? await tx.scheduleInterval.findMany({
+            where: { organizationId, resourceId: null },
+            select: { dayOfWeek: true, startMinute: true, endMinute: true },
+          })
+        : [];
+      return {
+        timezone: membership.organization.timezone,
+        hasCustomSchedule: membership.organization.hasCustomSchedule,
+        intervals: toScheduleDto(resolveSchedule(membership.organization.hasCustomSchedule, rows)),
+      };
+    });
+    return c.json(result, 200);
+  });
+
+  app.openapi(createRoute({
+    ...scope, method: 'put', path: `${path}/schedule`, summary: 'Настроить рабочий график организации',
+    request: { params, body: body(z.strictObject({ intervals: scheduleInputSchema })) },
+    responses: { ...ownerResponses, 200: json('Обновлённый график организации', scheduleResponse) },
+  }), async c => {
+    const { organizationId } = c.req.valid('param');
+    const { intervals } = c.req.valid('json');
+    const slots = fromScheduleDto(intervals);
+    const result = await membershipTransaction(async tx => {
+      await requireOwner(tx, organizationId, c.get('userId'));
+      const updated = await tx.organization.update({
+        where: { id: organizationId },
+        data: { hasCustomSchedule: true },
+        select: { timezone: true, hasCustomSchedule: true },
+      });
+      await tx.scheduleInterval.deleteMany({ where: { organizationId, resourceId: null } });
+      if (slots.length) {
+        await tx.scheduleInterval.createMany({
+          data: slots.map(slot => ({ organizationId, resourceId: null, ...slot })),
+        });
+      }
+      return {
+        timezone: updated.timezone,
+        hasCustomSchedule: updated.hasCustomSchedule,
+        intervals: toScheduleDto(slots),
+      };
+    });
+    return c.json(result, 200);
+  });
+
+  app.openapi(createRoute({
     ...scope, method: 'get', path: `${path}/members`, summary: 'List members of my organization',
     request: { params }, responses: { ...memberResponses, 200: json('Organization members', z.array(member)) },
   }), async c => {
@@ -204,7 +293,7 @@ export function registerOrganizations(app: ApiApp) {
       if (actor.role === 'EMPLOYEE') throw new HTTPException(403, { message: 'Требуются права администратора' });
       const key = { organizationId_userId: { organizationId, userId: memberId } };
       const target = await tx.membership.findUnique({
-        where: key, select: { role: true, user: { select: { email: true } } },
+        where: key, select: { role: true, user: { select: { email: true, legacyId: true } } },
       });
       if (!target) throw new HTTPException(404, { message: 'Участник не найден' });
       if (target.role === 'OWNER') throw new HTTPException(409, { message: 'Нельзя исключить владельца' });
@@ -216,6 +305,7 @@ export function registerOrganizations(app: ApiApp) {
       const active = {
         cancelledAt: null,
         membershipCancelledAt: null,
+        appliedAt: null,
         time_end: { gt: now },
         OR: [{ assignedUserId: memberId }, { assignedUserId: null, users: { id: memberId } }],
       };
@@ -266,6 +356,9 @@ export function registerOrganizations(app: ApiApp) {
       await tx.joinRequest.updateMany({
         where: { organizationId, userId: memberId, status: 'PENDING' },
         data: { status: 'REJECTED', decidedById: userId, decidedAt: now },
+      });
+      await tx.resource_owner.deleteMany({
+        where: { user_id: target.user.legacyId, resource: { organizationId } },
       });
       await tx.membership.delete({ where: key });
     });

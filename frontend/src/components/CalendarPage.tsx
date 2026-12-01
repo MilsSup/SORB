@@ -2,12 +2,15 @@ import { useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { categories } from '../demo';
-import { resourceTypes, type Booking, errorText } from '../api/client';
+import { exceptionKindLabels, resourceTypes, type Booking, errorText } from '../api/client';
 import { useWorkspace, useResources, useBookings } from '../api/workspace';
 import { localDay, localTime, displayDate, shiftDay, startOfDay } from '../api/dates';
 import type { ResourceCategory } from '../demo';
 import { Icon } from '../ui';
-import { formatTime, snapTime, timeAtPosition, TIMELINE_END, TIMELINE_START, TIME_STEP } from '../timeline';
+import {
+  closedScheduleWindows, computeTimelineRange, formatTime, isWithinWorkingWindows, mergeWorkingWindows,
+  snapTime, timeAtPosition, TIME_STEP, weekdayOfDay,
+} from '../timeline';
 import { timeToMinutes } from '../time-input';
 import { TimeInput } from './TimeInput';
 
@@ -18,24 +21,72 @@ const zoomLevels = [80, 112, 144];
 export function CalendarPage({ onEvent }: Props) {
   const { org, user, day, changeDay } = useWorkspace();
   const zone = org!.timezone;
-  const [fromUtc,toUtc] = useMemo(() => [startOfDay(day, zone),startOfDay(shiftDay(day,1), zone)], [day,zone]);
+  const [fromUtc, toUtc] = useMemo(() => [startOfDay(day, zone), startOfDay(shiftDay(day, 1), zone)], [day, zone]);
   const resourcesQuery = useResources();
-  const bookingsQuery = useBookings(fromUtc,toUtc);
+  const bookingsQuery = useBookings(fromUtc, toUtc);
   const bookings = (bookingsQuery.data ?? []).filter(booking => booking.status !== 'cancelled');
-  const resources = (resourcesQuery.data ?? []).map(resource => {
+  const dayWeekday = weekdayOfDay(day);
+
+  const rawResources = (resourcesQuery.data ?? []).map(resource => {
     const type = resourceTypes[resource.category];
-    const events = bookings.filter(booking => booking.resourceIds.includes(resource.id)).map(booking => {
-      const hours = (iso: string) => (timeToMinutes(localTime(iso,zone)) ?? 0) / 60;
-      const start = localDay(booking.startAt,zone) < day ? 0 : hours(booking.startAt);
-      const end = localDay(booking.endAt,zone) > day ? 24 : hours(booking.endAt);
-      const visibleStart = Math.max(TIMELINE_START,start), visibleEnd = Math.min(TIMELINE_END,end);
-      return { booking, id:booking.id, title:booking.name, owner:booking.author.name, start:visibleStart, duration:visibleEnd-visibleStart,
-        tone:booking.status==='pending'?'amber':booking.author.id===user.id?'green':'purple' };
-    }).filter(event => event.duration > 0);
-    return { id:resource.id,name:resource.name,meta:resource.description ?? resource.location ?? '',icon:type.icon,category:type.group,events };
+    const hours = (iso: string) => (timeToMinutes(localTime(iso, zone)) ?? 0) / 60;
+    const rawInterval = (startAt: string, endAt: string) => {
+      if (Date.parse(endAt) <= Date.parse(fromUtc) || Date.parse(startAt) >= Date.parse(toUtc)) return null;
+      const start = localDay(startAt, zone) < day ? 0 : hours(startAt);
+      const end = localDay(endAt, zone) > day ? 24 : hours(endAt);
+      return end > start ? { start, end } : null;
+    };
+    const working = mergeWorkingWindows(resource.schedule ?? [], dayWeekday);
+    const rawEvents = bookings
+      .filter(booking => booking.resources.some(r => r.id === resource.id && r.approvalStatus !== 'rejected'))
+      .flatMap(booking => {
+        const span = rawInterval(booking.startAt, booking.endAt);
+        if (!span) return [];
+        return [{
+          booking,
+          id: booking.id,
+          title: booking.name,
+          owner: booking.author.name,
+          ...span,
+          tone: booking.status === 'pending' || booking.status === 'revision' ? 'amber' : booking.author.id === user.id ? 'green' : 'purple',
+        }];
+      });
+    const rawExceptions = (resource.exceptions ?? []).flatMap(ex => {
+      const span = rawInterval(ex.startAt, ex.endAt);
+      if (!span) return [];
+      return [{ id: ex.id, title: exceptionKindLabels[ex.kind], owner: ex.reason ?? 'Недоступен', ...span }];
+    });
+    const scheduleSummary = working.length
+      ? working.map(slot => `${formatTime(slot.start)}–${formatTime(slot.end)}`).join(', ')
+      : 'Выходной';
+    const meta = [scheduleSummary, resource.description ?? resource.location ?? ''].filter(Boolean).join(' · ');
+    return { id: resource.id, name: resource.name, meta, icon: type.icon, category: type.group, working, rawEvents, rawExceptions };
   });
-  const visibleDate = displayDate(fromUtc,zone,{day:'numeric',month:'long',year:'numeric'});
-  const myBookings = bookings.filter(booking => booking.author.id===user.id || booking.assignedUserId===user.id);
+
+  const { start: timelineStart, end: timelineEnd } = computeTimelineRange(
+    rawResources.flatMap(r => [r.working, r.rawEvents, r.rawExceptions]),
+  );
+  const hoursCount = timelineEnd - timelineStart;
+  const clipToTimeline = (start: number, end: number) => {
+    const visibleStart = Math.max(timelineStart, start);
+    const visibleEnd = Math.min(timelineEnd, end);
+    return visibleEnd > visibleStart ? { start: visibleStart, duration: visibleEnd - visibleStart } : null;
+  };
+  const resources = rawResources.map(resource => ({
+    ...resource,
+    closed: closedScheduleWindows(resource.working, timelineStart, timelineEnd),
+    events: resource.rawEvents.flatMap(ev => {
+      const clipped = clipToTimeline(ev.start, ev.end);
+      return clipped ? [{ ...ev, ...clipped }] : [];
+    }),
+    exceptions: resource.rawExceptions.flatMap(ex => {
+      const clipped = clipToTimeline(ex.start, ex.end);
+      return clipped ? [{ ...ex, ...clipped }] : [];
+    }),
+  }));
+
+  const visibleDate = displayDate(fromUtc, zone, { day: 'numeric', month: 'long', year: 'numeric' });
+  const myBookings = bookings.filter(booking => booking.author.id === user.id || booking.assignedUserId === user.id);
   const [category, setCategory] = useState<ResourceCategory | 'all'>('all');
   const [query, setQuery] = useState('');
   const [onlyAvailable, setOnlyAvailable] = useState(false);
@@ -50,17 +101,25 @@ export function CalendarPage({ onEvent }: Props) {
   const dragRef = useRef<DragState | null>(null);
   const suppressClick = useRef(false);
 
-  const from = (timeToMinutes(availableFrom) ?? NaN) / 60;
-  const to = (timeToMinutes(availableTo) ?? NaN) / 60;
-  const validInterval = Number.isFinite(from) && Number.isFinite(to) && from >= 9 && to <= 19 && from < to;
+  const cursorTime = snapTime(selectedTime, timelineStart, timelineEnd);
+  const minTimeLabel = formatTime(timelineStart);
+  const maxTimeLabel = timelineEnd === 24 ? '23:59' : formatTime(timelineEnd);
+  const fromMinutes = timeToMinutes(availableFrom);
+  const toMinutes = timeToMinutes(availableTo);
+  const from = (fromMinutes ?? NaN) / 60;
+  const to = (toMinutes ?? NaN) / 60;
+  const validInterval = fromMinutes !== null && toMinutes !== null
+    && fromMinutes >= timelineStart * 60 && toMinutes <= timelineEnd * 60 && fromMinutes < toMinutes;
   const filtered = resources.filter(resource => (category === 'all' || category === resource.category)
     && resource.name.toLocaleLowerCase('ru').includes(query.toLocaleLowerCase('ru'))
     && (!onlyAvailable || (validInterval
-      && !resource.events.some(event => event.start < to && event.start + event.duration > from))));
+      && isWithinWorkingWindows(resource.working, fromMinutes!, toMinutes!)
+      && !resource.events.some(event => event.start < to && event.start + event.duration > from)
+      && !resource.exceptions.some(ex => ex.start < to && ex.start + ex.duration > from))));
 
   function selectAt(clientX: number) {
     const bounds = axisRef.current?.getBoundingClientRect();
-    if (bounds) setSelectedTime(timeAtPosition(clientX, bounds.left, bounds.width));
+    if (bounds) setSelectedTime(timeAtPosition(clientX, bounds.left, bounds.width, timelineStart, timelineEnd));
   }
 
   function beginPan(event: PointerEvent<HTMLDivElement>) {
@@ -116,17 +175,24 @@ export function CalendarPage({ onEvent }: Props) {
 
   function moveWithKey(event: KeyboardEvent<HTMLButtonElement>) {
     const increment = event.shiftKey ? 1 : TIME_STEP;
-    const value = ({ ArrowLeft: selectedTime - increment, ArrowDown: selectedTime - increment, ArrowRight: selectedTime + increment, ArrowUp: selectedTime + increment, Home: TIMELINE_START, End: TIMELINE_END } as Record<string, number>)[event.key];
+    const value = ({
+      ArrowLeft: cursorTime - increment,
+      ArrowDown: cursorTime - increment,
+      ArrowRight: cursorTime + increment,
+      ArrowUp: cursorTime + increment,
+      Home: timelineStart,
+      End: timelineEnd,
+    } as Record<string, number>)[event.key];
     if (value === undefined) return;
     event.preventDefault();
-    const next = snapTime(value);
+    const next = snapTime(value, timelineStart, timelineEnd);
     setSelectedTime(next);
     const viewport = scrollRef.current;
     const axis = axisRef.current?.getBoundingClientRect();
     if (viewport && axis) {
       const bounds = viewport.getBoundingClientRect();
       const labels = viewport.querySelector('.resource-column-heading')?.getBoundingClientRect().width ?? 0;
-      const x = axis.left + (next - TIMELINE_START) / (TIMELINE_END - TIMELINE_START) * axis.width;
+      const x = axis.left + ((next - timelineStart) / hoursCount) * axis.width;
       if (x > bounds.right - 22) viewport.scrollLeft += x - bounds.right + 22;
       else if (x < bounds.left + labels + 22) viewport.scrollLeft -= bounds.left + labels + 22 - x;
     }
@@ -134,8 +200,10 @@ export function CalendarPage({ onEvent }: Props) {
 
   function scrollHour(direction: number) {
     const width = axisRef.current?.getBoundingClientRect().width ?? 800;
-    scrollRef.current?.scrollBy({ left: direction * width / 10, behavior: 'smooth' });
+    scrollRef.current?.scrollBy({ left: direction * (width / hoursCount), behavior: 'smooth' });
   }
+
+  const pct = (hours: number) => `${(hours / hoursCount) * 100}%`;
 
   if (resourcesQuery.isError || bookingsQuery.isError) return <div className="empty-state" role="alert"><p>{errorText(resourcesQuery.error ?? bookingsQuery.error)}</p><button className="button" onClick={()=>{void resourcesQuery.refetch();void bookingsQuery.refetch();}}>Повторить</button></div>;
   if (resourcesQuery.isPending || bookingsQuery.isPending) return <div className="empty-state" role="status">Загружаем календарь…</div>;
@@ -156,24 +224,26 @@ export function CalendarPage({ onEvent }: Props) {
           <label className="resource-search"><Icon name="search" size={18} /><input aria-label="Поиск ресурса в календаре" value={query} onChange={event => setQuery(event.target.value)} placeholder="Найти ресурс" /></label>
           <div className="calendar-subtools"><button className={`availability-button${filtersOpen ? ' selected' : ''}`} aria-label="Фильтры доступности" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}><Icon name="filter" size={18} /><span className="availability-label-wide">Свободное время</span><span className="availability-label-narrow">Фильтры</span>{onlyAvailable && <span className="connection-dot" />}</button></div>
         </div>
-        {filtersOpen && <div className="calendar-filter-row availability-filter"><label className="availability-checkbox"><input type="checkbox" checked={onlyAvailable} onChange={event => setOnlyAvailable(event.target.checked)} />Свободны весь интервал</label><div className="availability-times"><TimeInput label="Начало интервала доступности" min="09:00" max="19:00" value={availableFrom} onChange={setAvailableFrom} required /><TimeInput label="Конец интервала доступности" min="09:00" max="19:00" after={availableFrom} value={availableTo} onChange={setAvailableTo} required /></div>{!validInterval && <p className="availability-error" role="alert">Окончание должно быть позже начала в пределах 09:00–19:00.</p>}{onlyAvailable && validInterval && <p className="availability-result" role="status">{availableFrom}–{availableTo}: свободно {filtered.length} из {resources.length} ресурсов.</p>}</div>}
+        {filtersOpen && <div className="calendar-filter-row availability-filter"><label className="availability-checkbox"><input type="checkbox" checked={onlyAvailable} onChange={event => setOnlyAvailable(event.target.checked)} />Свободны весь интервал</label><div className="availability-times"><TimeInput label="Начало интервала доступности" min={minTimeLabel} max={maxTimeLabel} value={availableFrom} onChange={setAvailableFrom} required /><TimeInput label="Конец интервала доступности" min={minTimeLabel} max={maxTimeLabel} after={availableFrom} value={availableTo} onChange={setAvailableTo} required /></div>{!validInterval && <p className="availability-error" role="alert">Окончание должно быть позже начала в пределах {minTimeLabel}–{maxTimeLabel}.</p>}{onlyAvailable && validInterval && <p className="availability-result" role="status">{availableFrom}–{availableTo}: свободно {filtered.length} из {resources.length} ресурсов.</p>}</div>}
         <div className={`timeline-scroll${panning ? ' is-panning' : ''}`} ref={scrollRef} onPointerDown={beginPan} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={cancelPointer} onLostPointerCapture={() => { if (dragRef.current) cancelPointer(); }} onKeyDownCapture={() => { suppressClick.current = false; }} onClickCapture={event => { if (suppressClick.current) { event.stopPropagation(); suppressClick.current = false; } }}>
-          <div className="timeline" style={{ '--hour-pixels': `${zoomLevels[zoom]}px` } as CSSProperties}>
-            <div className="timeline-heading"><div className="resource-column-heading">Ресурс <span>{filtered.length}</span></div><div className="hour-headings" ref={axisRef} onClick={event => { if (!dragRef.current && !suppressClick.current) selectAt(event.clientX); }}>{Array.from({ length: 10 }, (_, index) => <span key={index}>{formatTime(index + 9)}</span>)}</div></div>
+          <div className="timeline" style={{ '--hour-pixels': `${zoomLevels[zoom]}px`, '--hours-count': String(hoursCount) } as CSSProperties}>
+            <div className="timeline-heading"><div className="resource-column-heading">Ресурс <span>{filtered.length}</span></div><div className="hour-headings" ref={axisRef} onClick={event => { if (!dragRef.current && !suppressClick.current) selectAt(event.clientX); }}>{Array.from({ length: hoursCount }, (_, index) => <span key={index}>{formatTime(index + timelineStart)}</span>)}</div></div>
             <div className="timeline-body">
               {filtered.map((resource, index) => <div key={resource.id} className={`resource-row${index === 0 || resource.category !== filtered[index - 1].category ? ' category-start' : ''}`}>
-                <div className="resource-label"><span className={`resource-icon resource-icon-${resource.category}`}><Icon name={resource.icon} size={18} /></span><div><strong>{resource.name}</strong><small>{resource.meta}</small></div></div>
+                <div className="resource-label"><span className={`resource-icon resource-icon-${resource.category}`}><Icon name={resource.icon} size={18} /></span><div><strong>{resource.name}</strong><small title={resource.meta}>{resource.meta}</small></div></div>
                 <div className="resource-track" onClick={event => { if (!suppressClick.current && !(event.target as Element).closest('button')) selectAt(event.clientX); }}>
                   <div className="hour-lines" aria-hidden="true" />
-                  {resource.events.map((event, eventIndex) => <button key={`${event.id}-${eventIndex}`} type="button" className={`calendar-event event-${event.tone}`} style={{ left: `${(event.start - 9) * 10}%`, width: `calc(${event.duration * 10}% - 5px)` }} onClick={() => onEvent(event.booking)} aria-label={`${event.title}, ${resource.name}, ${formatTime(event.start)}–${formatTime(event.start + event.duration)}`} title={`${event.title} · ${formatTime(event.start)}–${formatTime(event.start + event.duration)}`}><span className="event-time">{formatTime(event.start)}–{formatTime(event.start + event.duration)}{event.tone === 'amber' && <Icon name="clock" size={11} />}</span><strong>{event.title}</strong><span className="event-owner">{event.owner}</span></button>)}
+                  {resource.closed.map((block, idx) => <div key={`closed-${idx}`} className="calendar-off-hours" style={{ left: pct(block.start - timelineStart), width: pct(block.duration) }} title={`Нерабочее время · ${formatTime(block.start)}–${formatTime(block.start + block.duration)}`} />)}
+                  {resource.exceptions.map(ex => <div key={`ex-${ex.id}`} className="calendar-event event-neutral" style={{ left: pct(ex.start - timelineStart), width: `calc(${pct(ex.duration)} - 5px)` }} title={`${ex.title} · ${formatTime(ex.start)}–${formatTime(ex.start + ex.duration)}${ex.owner ? ` · ${ex.owner}` : ''}`}><span className="event-time">{formatTime(ex.start)}–{formatTime(ex.start + ex.duration)}</span><strong>{ex.title}</strong><span className="event-owner">{ex.owner}</span></div>)}
+                  {resource.events.map((event, eventIndex) => <button key={`${event.id}-${eventIndex}`} type="button" className={`calendar-event event-${event.tone}`} style={{ left: pct(event.start - timelineStart), width: `calc(${pct(event.duration)} - 5px)` }} onClick={() => onEvent(event.booking)} aria-label={`${event.title}, ${resource.name}, ${formatTime(event.start)}–${formatTime(event.start + event.duration)}`} title={`${event.title} · ${formatTime(event.start)}–${formatTime(event.start + event.duration)}`}><span className="event-time">{formatTime(event.start)}–{formatTime(event.start + event.duration)}{event.tone === 'amber' && <Icon name="clock" size={11} />}</span><strong>{event.title}</strong><span className="event-owner">{event.owner}</span></button>)}
                 </div>
               </div>)}
               {filtered.length === 0 && <div className="empty-state"><Icon name="search" size={24} /><h3>Ресурсы не найдены</h3><p>Измените название или фильтры.</p><button className="button" onClick={() => { setQuery(''); setCategory('all'); setOnlyAvailable(false); }}>Сбросить фильтры</button></div>}
-              {filtered.length > 0 && <div className={`time-cursor${selectedTime === TIMELINE_END ? ' at-end' : selectedTime === TIMELINE_START ? ' at-start' : ''}`} style={{ left: `calc(var(--resource-width) + (100% - var(--resource-width)) * ${(selectedTime - 9) / 10})` }}><button type="button" className="time-cursor-slider" role="slider" aria-label="Выбранное время" aria-valuemin={TIMELINE_START} aria-valuemax={TIMELINE_END} aria-valuenow={selectedTime} aria-valuetext={formatTime(selectedTime)} onPointerDown={beginCursor} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={cancelPointer} onLostPointerCapture={() => { if (dragRef.current) cancelPointer(); }} onKeyDown={moveWithKey}><span className="time-cursor-value">{formatTime(selectedTime)}</span></button></div>}
+              {filtered.length > 0 && <div className={`time-cursor${cursorTime === timelineEnd ? ' at-end' : cursorTime === timelineStart ? ' at-start' : ''}`} style={{ left: `calc(var(--resource-width) + (100% - var(--resource-width)) * ${(cursorTime - timelineStart) / hoursCount})` }}><button type="button" className="time-cursor-slider" role="slider" aria-label="Выбранное время" aria-valuemin={timelineStart} aria-valuemax={timelineEnd} aria-valuenow={cursorTime} aria-valuetext={formatTime(cursorTime)} onPointerDown={beginCursor} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={cancelPointer} onLostPointerCapture={() => { if (dragRef.current) cancelPointer(); }} onKeyDown={moveWithKey}><span className="time-cursor-value">{formatTime(cursorTime)}</span></button></div>}
             </div>
           </div>
         </div>
-        <div className="calendar-footer"><div className="calendar-legend"><span><i className="legend-green" />Мои бронирования</span><span><i className="legend-amber" />На согласовании</span><span><i className="legend-purple" />Бронирования коллег</span></div><span className="timeline-instruction">Нажмите на бронь, чтобы посмотреть подробности</span></div>
+        <div className="calendar-footer"><div className="calendar-legend"><span><i className="legend-green" />Мои бронирования</span><span><i className="legend-amber" />На согласовании</span><span><i className="legend-purple" />Бронирования коллег</span><span><i className="legend-off-hours" />Нерабочее время</span></div><span className="timeline-instruction">Нажмите на бронь, чтобы посмотреть подробности</span></div>
       </section>
       <aside className="day-sidebar" aria-label="Ваши планы на день">
         <section className="my-day-card">
